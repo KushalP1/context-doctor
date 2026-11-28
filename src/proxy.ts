@@ -87,7 +87,8 @@ export interface ProxyOptions extends OptimizeOptions {
   /**
    * Where the plan's rate-limit readings from Anthropic's replies go (the
    * `anthropic-ratelimit-unified-5h-*` / `-7d-*` headers a claude.ai sign-in
-   * gets): the limits ledger `context-doctor limits` reads, by default.
+   * gets, and `-7d_oi-*`, the Fable limit, where the account has it): the
+   * limits ledger `context-doctor limits` reads, by default.
    * CONTEXT_DOCTOR_NO_LIMITS_LOG=1 keeps none.
    */
   limitsLogPath?: string;
@@ -102,7 +103,7 @@ export const PROXY_VERSION = "0.53.0";
 /** Connection-level headers that must not be forwarded. */
 const SKIP_REQUEST_HEADERS = new Set(["host", "content-length", "connection", "transfer-encoding", "accept-encoding", "expect"]);
 /** A reply carrying any of these has something for the limits ledger: a plan window, or the usage-credits state. */
-const LIMIT_HEADERS = ["7d-utilization", "5h-utilization", "overage-status", "overage-in-use"].map((h) => `anthropic-ratelimit-unified-${h}`);
+const LIMIT_HEADERS = ["7d-utilization", "5h-utilization", "7d_oi-utilization", "overage-status", "overage-in-use"].map((h) => `anthropic-ratelimit-unified-${h}`);
 const SKIP_RESPONSE_HEADERS = new Set(["content-length", "content-encoding", "transfer-encoding", "connection"]);
 
 /**

@@ -35,6 +35,16 @@ import { type ModelPricing, type Modifiers, type RecordedUsage } from "./pricing
 import { type CompactionRequest } from "./compactcost.js";
 /** Claude Code's two windows, as its status line input names them. */
 export declare const CLAUDE_WINDOWS: readonly ["five_hour", "seven_day"];
+/**
+ * A third window only the API's replies carry: `anthropic-ratelimit-unified-7d_oi-*`,
+ * Claude Code's `seven_day_overage_included`, which it shows as the "Fable
+ * limit" (a weekly allowance for one model family; read from the 2.1.332
+ * binary). The proxy records it; the status line and the mod never see it
+ * (2.1.332 hands mods `five_hour`, `seven_day` and a gateway's `spend_limit`
+ * only). Kept apart from CLAUDE_WINDOWS: the fits, the exchange and the
+ * credits inference read the two plan windows alone.
+ */
+export declare const FABLE_WINDOW = "seven_day_fable";
 /** What wrote a Claude reading: the status line, the plugin's mod, or the proxy. */
 export type LimitSource = "statusline" | "mod" | "proxy";
 /** One reading of one window: how much of it was used at `ts`. */
@@ -82,8 +92,8 @@ export declare function limitsLogPath(): string;
  * Returns the lines written.
  */
 export declare function recordLimits(rateLimits: unknown, now?: number, path?: string, source?: LimitSource): number;
-/** Every Claude reading in the log since `since`. */
-export declare function readClaudeReadings(since?: number, path?: string): LimitReading[];
+/** Every Claude reading in the log since `since`: the plan's two windows, or those named in `windows` (FABLE_WINDOW). */
+export declare function readClaudeReadings(since?: number, path?: string, windows?: readonly string[]): LimitReading[];
 /**
  * The windows an Anthropic response's `anthropic-ratelimit-unified-5h-*` and
  * `-7d-*` headers carry (a claude.ai sign-in, or a gateway), in the status
@@ -91,6 +101,7 @@ export declare function readClaudeReadings(since?: number, path?: string): Limit
  * seconds. Claude Code reads the same headers into its status line and its
  * mods (Math.round(utilization*1000)/10). Undefined when there are none; a
  * response with only the weekly pair (Ultra) gives only the weekly window.
+ * `-7d_oi-*`, where an account has it, gives the Fable limit (FABLE_WINDOW).
  */
 export declare function rateLimitsFromHeaders(get: (name: string) => string | null | undefined): Record<string, {
     used_percentage: number;

@@ -29,7 +29,7 @@ export const PROXY_VERSION = "0.53.0";
 /** Connection-level headers that must not be forwarded. */
 const SKIP_REQUEST_HEADERS = new Set(["host", "content-length", "connection", "transfer-encoding", "accept-encoding", "expect"]);
 /** A reply carrying any of these has something for the limits ledger: a plan window, or the usage-credits state. */
-const LIMIT_HEADERS = ["7d-utilization", "5h-utilization", "overage-status", "overage-in-use"].map((h) => `anthropic-ratelimit-unified-${h}`);
+const LIMIT_HEADERS = ["7d-utilization", "5h-utilization", "7d_oi-utilization", "overage-status", "overage-in-use"].map((h) => `anthropic-ratelimit-unified-${h}`);
 const SKIP_RESPONSE_HEADERS = new Set(["content-length", "content-encoding", "transfer-encoding", "connection"]);
 /**
  * Remove a leading `/t/<token>` from a request path, or return undefined when

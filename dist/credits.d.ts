@@ -4,7 +4,7 @@
  *
  * With extra usage on, Claude Code keeps working when a weekly or 5-hour
  * limit runs out and the requests are paid from credits: real money that
- * the limits' % no longer shows. Two sources say when:
+ * the limits' % no longer shows. Three sources say when:
  *
  *  - The proxy records the API's `anthropic-ratelimit-unified-overage-*`
  *    headers into the limits ledger (limits.ts recordOverage). A request
@@ -17,6 +17,12 @@
  *    paid from credits: counted as inferred, and said to be. With extra
  *    usage off (`~/.claude.json`, claudedir.ts readExtraUsage) nothing is
  *    inferred.
+ *  - Claude Code's own cache (cacheStretchesOf, below): from 2.1.331 on a
+ *    subscription it writes the main conversation's cache for 1 hour, and
+ *    for 5 minutes only while it is on usage credits (or a setting says
+ *    so). One model's main-thread writes going from 1 hour to 5 minutes
+ *    while another model's stay at 1 hour is that model's own limit (the
+ *    Fable limit) running out: counted as inferred, said to be.
  *
  * Dollars are each request at API list prices, as `spend` prices it.
  * Whether usage credits are billed at exactly those prices is not verified
@@ -112,6 +118,109 @@ export declare function creditsReport(days?: number, opts?: CreditsOptions): (Cr
 export declare function creditsSince(since: number, opts?: CreditsOptions): (CreditsSummary & {
     extraUsage?: ExtraUsage;
 }) | undefined;
+/**
+ * The first Claude Code whose cache lifetime is known to say "usage
+ * credits". 2.1.331 and 2.1.332 (read from their binaries) choose, for a
+ * subscriber's main conversation: a setting first (FORCE_PROMPT_CACHING_5M,
+ * CLAUDE_CODE_PROMPT_CACHE_TTL, `promptCacheTtl`, ENABLE_PROMPT_CACHING_1H;
+ * CLAUDE_CODE_MESSAGES_PROMPT_CACHE_TTL=5m cuts 1 hour to 5 minutes), then
+ * 5 minutes while on usage credits (`isUsingOverage`, or an extra-usage
+ * status under a server flag), else 1 hour. 2.1.311 also cut some models to
+ * 5 minutes by a server flag (`live_5m_cache`), and 2.1.293 to 2.1.321
+ * wrote 5-minute stretches no ledger can explain, so earlier versions are
+ * not read.
+ */
+export declare const CACHE_CREDITS_FROM = "2.1.331";
+/** One main-thread request, as the cache inference reads it. */
+export interface CacheRow {
+    ts: number;
+    model?: string;
+    /** Its cache write: any 1-hour tokens, 5-minute tokens only, or none. */
+    ttl?: "1h" | "5m";
+    /** Its transcript: one session. */
+    session: string;
+    /** The Claude Code that sent it. */
+    version?: string;
+    /** At list price, as `spend` prices it. */
+    usd: number;
+}
+/** A stretch in which one model's cache went to 5 minutes while another model's stayed at 1 hour. */
+export interface CacheStretch {
+    model: string;
+    /** Its first and last 5-minute write. */
+    from: number;
+    to: number;
+    /** The model's main-thread requests from `from` to `to` in the period, and their dollars at list prices: an estimate of what usage credits paid. */
+    requests: number;
+    usd: number;
+    /** Of `requests`: those that wrote the cache at 5 minutes. */
+    fiveMinute: number;
+    /** The model that kept writing 1 hour meanwhile. */
+    steady: string;
+}
+/** `v` is `min` or later (a missing version is not). */
+export declare function versionAtLeast(v: string | undefined, min: string): boolean;
+/**
+ * The stretches past a limit that Claude Code's own cache shows. Pure: `rows`
+ * are main-thread requests only (no subagent, no sidechain), from folders
+ * where no setting fixes the cache's lifetime, on a subscription. The rule:
+ *
+ *  - only rows from Claude Code CACHE_CREDITS_FROM or later count;
+ *  - a stretch is one model's run of 5-minute writes, across sessions; a
+ *    1-hour write of that model ends it unless at most STRAY_1H of them are
+ *    followed by a 5-minute one, and so does an hour with none;
+ *  - it needs MIN_FIVE 5-minute writes, a session in it whose previous write
+ *    on that model was 1 hour (the switch, seen inside one session: never a
+ *    session that wrote 5 minutes from its start, as an API key does), and
+ *    another model that kept writing 1 hour meanwhile (MIN_STEADY writes,
+ *    STEADY_SHARE of them): a cut every model shared (a server-side default,
+ *    the weekly limit the % readings already cover) is not counted;
+ *  - its requests are all that model's main-thread requests from its first
+ *    to its last 5-minute write within [since, until], less those `counted`
+ *    (the ledger's readings already speak for them).
+ */
+export declare function cacheStretchesOf(rows: CacheRow[], opts?: {
+    since?: number;
+    until?: number;
+    counted?: (ts: number) => boolean;
+}): CacheStretch[];
+/** Signed in to a Claude subscription: `oauthAccount` in `~/.claude.json`. */
+export declare function signedInToClaude(home?: string, env?: NodeJS.ProcessEnv): boolean;
+/**
+ * Why Claude Code's cache lifetime in `cwd` says nothing about usage
+ * credits, as the settings and environment stand now: a setting or variable
+ * fixes it, or requests there bill an API key or a cloud provider (no
+ * subscription). Undefined when nothing does. Never names a key's value.
+ */
+export declare function cacheTtlFixed(cwd: string | undefined, home?: string, env?: NodeJS.ProcessEnv): string | undefined;
+export interface CacheCreditsOptions {
+    now?: number;
+    /** Main Claude Code transcripts to read (tests); default every one in the period. */
+    claudePaths?: string[];
+    home?: string;
+    env?: NodeJS.ProcessEnv;
+    /** `~/.claude.json`'s word on extra usage (tests); null: not read. Off: nothing is inferred. */
+    extraUsage?: ExtraUsage | null;
+    /** Signed in to a subscription (tests); default `oauthAccount` in `~/.claude.json`. */
+    subscribed?: boolean;
+    /** The ledger's readings (creditsInputs): a request they speak for is theirs, not counted again. */
+    inputs?: CreditsInputs;
+}
+/**
+ * The cache's stretches past a limit from `since` to now, on this machine:
+ * nothing unless signed in to a subscription with extra usage not off. The
+ * main transcripts of the period (and CACHE_CONTEXT_MS before, for the
+ * 1-hour writes a stretch starts from); a transcript whose folder fixes the
+ * cache's lifetime or bills an API key (cacheTtlFixed) is left out. Never
+ * throws: a report's own figures must not be lost to it.
+ */
+export declare function cacheCredits(since: number, opts?: CacheCreditsOptions): CacheStretch[];
+/**
+ * One stretch in plain words: "Nov 27 09:59-13:22: Fable 5.2 ran past its
+ * limit (Claude Code cut its cache to 5 minutes, which it does only on usage
+ * credits): 365 requests, about $93 at API list prices (an estimate)."
+ */
+export declare function cacheStretchLine(s: CacheStretch): string;
 /**
  * The weekly limit at the recent pace runs out before it resets, and extra
  * usage is on: Claude Code would keep working on usage credits from then

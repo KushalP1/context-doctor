@@ -75,7 +75,8 @@ export interface ProxyOptions extends OptimizeOptions {
     /**
      * Where the plan's rate-limit readings from Anthropic's replies go (the
      * `anthropic-ratelimit-unified-5h-*` / `-7d-*` headers a claude.ai sign-in
-     * gets): the limits ledger `context-doctor limits` reads, by default.
+     * gets, and `-7d_oi-*`, the Fable limit, where the account has it): the
+     * limits ledger `context-doctor limits` reads, by default.
      * CONTEXT_DOCTOR_NO_LIMITS_LOG=1 keeps none.
      */
     limitsLogPath?: string;

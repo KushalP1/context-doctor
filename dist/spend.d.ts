@@ -43,6 +43,7 @@
 import { type ProgressOptions, type ProgressSummaryEstimate } from "./progresssummaries.js";
 import { type Modifiers } from "./pricing.js";
 import { type SessionGap } from "./ccost.js";
+import { type CacheStretch } from "./credits.js";
 import type { ExtraUsage } from "./claudedir.js";
 /**
  * What spend's dollars are: each request as it was billed (its tier, fast mode,
@@ -336,6 +337,13 @@ export interface SpendReport {
         inferred: number;
         since: number;
     };
+    /**
+     * Stretches in which Claude Code cut one model's cache to 5 minutes while
+     * another kept 1 hour: that model's own limit ran out and usage credits
+     * paid (credits.ts cacheStretchesOf, inferred). Main-thread requests only,
+     * none the ledger already counts in `credits`; inside `usd`. Absent when none.
+     */
+    cacheCredits?: CacheStretch[];
     /** A tool that could not be read (Cursor without SQLite), and why. */
     skipped: Array<{
         tool: Tool;

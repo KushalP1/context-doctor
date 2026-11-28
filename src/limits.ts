@@ -52,6 +52,17 @@ const DAY = 24 * HOUR;
 
 /** Claude Code's two windows, as its status line input names them. */
 export const CLAUDE_WINDOWS = ["five_hour", "seven_day"] as const;
+/**
+ * A third window only the API's replies carry: `anthropic-ratelimit-unified-7d_oi-*`,
+ * Claude Code's `seven_day_overage_included`, which it shows as the "Fable
+ * limit" (a weekly allowance for one model family; read from the 2.1.332
+ * binary). The proxy records it; the status line and the mod never see it
+ * (2.1.332 hands mods `five_hour`, `seven_day` and a gateway's `spend_limit`
+ * only). Kept apart from CLAUDE_WINDOWS: the fits, the exchange and the
+ * credits inference read the two plan windows alone.
+ */
+export const FABLE_WINDOW = "seven_day_fable";
+const LOGGED_WINDOWS: readonly string[] = [...CLAUDE_WINDOWS, FABLE_WINDOW];
 
 /** What wrote a Claude reading: the status line, the plugin's mod, or the proxy. */
 export type LimitSource = "statusline" | "mod" | "proxy";
@@ -163,7 +174,7 @@ function parseLogLine(line: string): LogLine | undefined {
   }
   if (!e || typeof e !== "object") return undefined;
   const { ts, w, pct, reset } = e as Record<string, unknown>;
-  if (typeof ts !== "number" || !Number.isFinite(ts) || typeof w !== "string" || !(CLAUDE_WINDOWS as readonly string[]).includes(w)) return undefined;
+  if (typeof ts !== "number" || !Number.isFinite(ts) || typeof w !== "string" || !LOGGED_WINDOWS.includes(w)) return undefined;
   if (typeof pct !== "number" || !Number.isFinite(pct) || pct < 0 || pct > 1000) return undefined;
   const src = (e as Record<string, unknown>).src;
   return { ts, app: "claude", w, pct, reset: typeof reset === "number" && Number.isFinite(reset) && reset > 0 ? reset : undefined, ...(typeof src === "string" && SOURCES.includes(src) ? { src: src as LimitSource } : {}) };
@@ -180,7 +191,7 @@ function parseLogLine(line: string): LogLine | undefined {
 export function recordLimits(rateLimits: unknown, now = Date.now(), path = limitsLogPath(), source?: LimitSource): number {
   if (!rateLimits || typeof rateLimits !== "object") return 0;
   const fresh: LogLine[] = [];
-  for (const w of CLAUDE_WINDOWS) {
+  for (const w of LOGGED_WINDOWS) {
     const r = (rateLimits as Record<string, any>)[w];
     const pct = r?.used_percentage;
     if (typeof pct !== "number" || !Number.isFinite(pct) || pct < 0 || pct > 1000) continue;
@@ -230,8 +241,8 @@ function appendLog(path: string, lines: object[]): void {
   appendFileSync(path, lines.map((l) => JSON.stringify(l)).join("\n") + "\n");
 }
 
-/** Every Claude reading in the log since `since`. */
-export function readClaudeReadings(since = 0, path = limitsLogPath()): LimitReading[] {
+/** Every Claude reading in the log since `since`: the plan's two windows, or those named in `windows` (FABLE_WINDOW). */
+export function readClaudeReadings(since = 0, path = limitsLogPath(), windows: readonly string[] = CLAUDE_WINDOWS): LimitReading[] {
   if (!existsSync(path)) return [];
   let text: string;
   try {
@@ -242,7 +253,7 @@ export function readClaudeReadings(since = 0, path = limitsLogPath()): LimitRead
   const out: LimitReading[] = [];
   for (const line of text.split("\n")) {
     const l = parseLogLine(line);
-    if (!l || l.ts < since) continue;
+    if (!l || l.ts < since || !windows.includes(l.w)) continue;
     out.push({ ts: l.ts, app: "claude", window: l.w, pct: l.pct, resetsAt: l.reset ? l.reset * 1000 : undefined, windowMs: l.w === "five_hour" ? 5 * HOUR : 7 * DAY, ...(l.src ? { source: l.src } : {}) });
   }
   return out.sort((a, b) => a.ts - b.ts);
@@ -255,10 +266,11 @@ export function readClaudeReadings(since = 0, path = limitsLogPath()): LimitRead
  * seconds. Claude Code reads the same headers into its status line and its
  * mods (Math.round(utilization*1000)/10). Undefined when there are none; a
  * response with only the weekly pair (Ultra) gives only the weekly window.
+ * `-7d_oi-*`, where an account has it, gives the Fable limit (FABLE_WINDOW).
  */
 export function rateLimitsFromHeaders(get: (name: string) => string | null | undefined): Record<string, { used_percentage: number; resets_at?: number }> | undefined {
   const out: Record<string, { used_percentage: number; resets_at?: number }> = {};
-  for (const [h, w] of [["5h", "five_hour"], ["7d", "seven_day"]] as const) {
+  for (const [h, w] of [["5h", "five_hour"], ["7d", "seven_day"], ["7d_oi", FABLE_WINDOW]] as const) {
     const raw = get(`anthropic-ratelimit-unified-${h}-utilization`);
     if (raw === null || raw === undefined || raw === "") continue;
     const u = Number(raw);
@@ -914,6 +926,7 @@ export interface WindowStatus {
 export function windowLabel(window: string, windowMs?: number): string {
   if (window === "five_hour") return "Claude 5-hour";
   if (window === "seven_day") return "Claude weekly";
+  if (window === FABLE_WINDOW) return "Claude Fable limit (weekly)";
   const parts = window.split(":").slice(1);
   const minutes = windowMs ? Math.round(windowMs / MIN) : Number(parts[parts.length - 1]);
   const span = minutes === 300 ? "5-hour" : minutes === 10_080 ? "weekly" : minutes >= 43_000 && minutes <= 44_700 ? "monthly" : minutes % 1440 === 0 ? `${minutes / 1440}-day` : `${minutes}-minute`;
@@ -2615,6 +2628,8 @@ export function renderLimits(r: LimitsReport, pastLimit: string[] = [], ahead?: 
       "",
       `Claude readings are kept in ${r.claudeLog.replace(homedir(), "~")}; Codex's are read from ~/.codex/sessions (none in the period).`
     );
+    // Claude Code's cache can show a limit ran out with no reading at all (credits.ts cacheStretchesOf).
+    if (pastLimit.length) out.push("", "Past your plan's limit: usage credits", "─".repeat(60), ...pastLimit);
     return out.join("\n");
   }
   for (const s of r.windows) {

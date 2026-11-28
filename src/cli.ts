@@ -74,8 +74,8 @@ import { cacheMisses, cacheMissesLine, cacheMissesSignificant, renderCacheMisses
 import { renderPayback, subagentPayback, SUBAGENT_CANDIDATE } from "./subagentpay.js";
 import { compactionQuality, renderCompactionQuality, QUALITY_ROWS } from "./compactquality.js";
 import { isHandoffId, listHandoffs, readHandoff, renderHandoffList, stripControls } from "./handoff.js";
-import { claudeLimitFit, limitSavingsLines, limitsReport, renderLimits, renderLimitsReport } from "./limits.js";
-import { creditsAheadLine, creditsAheadNow, creditsLines, creditsReport } from "./credits.js";
+import { claudeLimitFit, cleanReadings, FABLE_WINDOW, limitSavingsLines, limitsLogPath, limitsReport, readClaudeReadings, renderLimits, renderLimitsReport, windowStatus } from "./limits.js";
+import { cacheCredits, cacheStretchLine, creditsAheadLine, creditsAheadNow, creditsInputs, creditsLines, creditsReport } from "./credits.js";
 import { currentTranscript, findSession, recall, renderRecall } from "./recall.js";
 import { measureSubagentCosts, renderCostMedians, saveSubagentCosts } from "./fanout.js";
 import { applyPrune, canonical, installedSkills, planPrune, renderPrune, undoPrune } from "./prune.js";
@@ -1682,11 +1682,17 @@ async function main(): Promise<void> {
     }
     // Requests paid from usage credits past a limit: read only when the ledger says a limit ran out.
     const credits = creditsReport(report.days, { now: report.now });
+    // A model whose cache Claude Code cut to 5 minutes while another kept 1 hour: its own limit (the Fable limit) ran out (J1).
+    const since = report.now - report.days * 86_400_000;
+    const cacheStretches = cacheCredits(since, { now: report.now, inputs: creditsInputs(since, { now: report.now }) });
+    // The Fable limit (`7d_oi`), when the proxy has read it: beside the plan's two windows.
+    const fable = windowStatus(cleanReadings(readClaudeReadings(since, limitsLogPath(), [FABLE_WINDOW])), report.now);
+    if (fable) report.windows.splice(report.windows.filter((w) => w.app === "claude").length, 0, fable);
     // Running out before the weekly reset with extra usage on: what the hours past it would cost (the transcripts read only then).
     const ahead = creditsAheadNow({ now: report.now, status: report.windows.find((w) => w.app === "claude" && w.window === "seven_day") });
     console.log(args.json
-      ? JSON.stringify({ ...report, ...(credits ? { credits } : {}), ...(ahead ? { creditsAhead: ahead } : {}) }, null, 2)
-      : renderLimits(report, credits ? creditsLines(credits, report.now) : [], ahead ? creditsAheadLine(ahead, report.now) : undefined));
+      ? JSON.stringify({ ...report, ...(credits ? { credits } : {}), ...(cacheStretches.length ? { cacheCredits: cacheStretches } : {}), ...(ahead ? { creditsAhead: ahead } : {}) }, null, 2)
+      : renderLimits(report, [...cacheStretches.map(cacheStretchLine), ...(credits ? creditsLines(credits, report.now) : [])], ahead ? creditsAheadLine(ahead, report.now) : undefined));
     return;
   }
 

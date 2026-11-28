@@ -56,7 +56,7 @@ import { clineCalls } from "./cline.js";
 import { addModifiers, isUnbilledModel, NO_MODIFIERS, openAIUsage, priceChangedText, priceEndWord, requestCost, type Modifiers, type RecordedUsage } from "./pricing.js";
 import { managedSourcesLine, orgRates, orgRatesLine, priceBasis } from "./orgrates.js";
 import { compareSessions, renderComparison, type SessionGap } from "./ccost.js";
-import { AT_LIST_PRICES, creditsInputs, creditsOf, nothingPast, whenText } from "./credits.js";
+import { AT_LIST_PRICES, cacheCredits, cacheStretchLine, creditsInputs, creditsOf, nothingPast, whenText, type CacheStretch } from "./credits.js";
 import type { ExtraUsage } from "./claudedir.js";
 
 /**
@@ -680,6 +680,13 @@ export interface SpendReport {
    * `since` when the first such limit ran out. Inside `usd`; absent when none.
    */
   credits?: { usd: number; requests: number; claudeUsd: number; fromHeaders: number; inferred: number; since: number };
+  /**
+   * Stretches in which Claude Code cut one model's cache to 5 minutes while
+   * another kept 1 hour: that model's own limit ran out and usage credits
+   * paid (credits.ts cacheStretchesOf, inferred). Main-thread requests only,
+   * none the ledger already counts in `credits`; inside `usd`. Absent when none.
+   */
+  cacheCredits?: CacheStretch[];
   /** A tool that could not be read (Cursor without SQLite), and why. */
   skipped: Array<{ tool: Tool; reason: string }>;
 }
@@ -923,6 +930,9 @@ export function spendReport(days = 30, opts: SpendOptions = {}): SpendReport {
     const c = creditsOf(claude, inp);
     if (c.requests) report.credits = { usd: c.usd, requests: c.requests, claudeUsd: claude.reduce((n, it) => n + it.usd, 0), fromHeaders: c.fromHeaders, inferred: c.inferred, since: c.episodes[0].ranOutAt };
   }
+  // A model whose cache Claude Code cut to 5 minutes while another kept 1 hour: past its own limit (J1).
+  const stretches = cacheCredits(since, { now: until, inputs: inp, ...(opts.claudePaths ? { claudePaths: opts.claudePaths } : {}), ...(opts.home ? { home: opts.home } : {}), ...(opts.extraUsage !== undefined ? { extraUsage: opts.extraUsage } : {}) });
+  if (stretches.length) report.cacheCredits = stretches;
   const progress = opts.progress === false ? undefined : claudeProgressSummaries(since, until, opts.claudePaths, opts.progress);
   return progress ? { ...report, progressSummaries: progress } : report;
 }
@@ -1009,6 +1019,10 @@ export function renderSpend(r: SpendReport, top = 8): string {
   }
   if (r.tools.length > 1) lines.push(`${"Total".padEnd(14)}${usd(r.usd).padStart(11)}`);
   if (r.credits) lines.push(...creditsSplitLines(r.credits, r.until));
+  if (r.cacheCredits?.length) {
+    lines.push("");
+    for (const c of r.cacheCredits) lines.push(...wrapLines(cacheStretchLine(c), "", "  "));
+  }
 
   const list = (title: string, rows: Array<{ name: string; usd: number; tail?: string }>, more: number) => {
     lines.push("", title);

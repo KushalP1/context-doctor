@@ -4,7 +4,7 @@
  *
  * With extra usage on, Claude Code keeps working when a weekly or 5-hour
  * limit runs out and the requests are paid from credits: real money that
- * the limits' % no longer shows. Two sources say when:
+ * the limits' % no longer shows. Three sources say when:
  *
  *  - The proxy records the API's `anthropic-ratelimit-unified-overage-*`
  *    headers into the limits ledger (limits.ts recordOverage). A request
@@ -17,6 +17,12 @@
  *    paid from credits: counted as inferred, and said to be. With extra
  *    usage off (`~/.claude.json`, claudedir.ts readExtraUsage) nothing is
  *    inferred.
+ *  - Claude Code's own cache (cacheStretchesOf, below): from 2.1.331 on a
+ *    subscription it writes the main conversation's cache for 1 hour, and
+ *    for 5 minutes only while it is on usage credits (or a setting says
+ *    so). One model's main-thread writes going from 1 hour to 5 minutes
+ *    while another model's stay at 1 hour is that model's own limit (the
+ *    Fable limit) running out: counted as inferred, said to be.
  *
  * Dollars are each request at API list prices, as `spend` prices it.
  * Whether usage credits are billed at exactly those prices is not verified
@@ -25,8 +31,11 @@
  * budget's hook at a threshold it already speaks at: nothing is drawn or sent.
  */
 
-import { readExtraUsage, type ExtraUsage } from "./claudedir.js";
-import { claudeUsage, claudeWeeklyStatus, cleanReadings, CLAUDE_WINDOWS, limitsLogPath, modelLabel, paceName, readClaudeReadings, readOverageReadings, windowStatus, type LimitReading, type OverageReading, type UsagePoint, type WindowStatus } from "./limits.js";
+import { closeSync, openSync, readFileSync, readSync } from "node:fs";
+import { claudeJsonPath, readExtraUsage, type ExtraUsage } from "./claudedir.js";
+import { claudeFileUsage, claudeUsage, claudeUsageFiles, claudeWeeklyStatus, cleanReadings, CLAUDE_WINDOWS, HOST_ROWS, limitsLogPath, modelLabel, paceName, readClaudeReadings, readOverageReadings, USAGE_ROWS, windowStatus, type LimitReading, type OverageReading, type UsagePoint, type WindowStatus } from "./limits.js";
+import { prescan, rowsOf } from "./scan.js";
+import { effectiveEnv, effectiveTtl, settingsSources } from "./effective.js";
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -248,6 +257,297 @@ export function creditsSince(since: number, opts: CreditsOptions = {}): (Credits
   const usage = claudeUsage(Math.max(since, Math.min(...starts)), now, opts.claudePaths).filter((p) => p.ts >= since);
   const s = creditsOf(usage, inp);
   return s.requests ? { ...s, ...(inp.extraUsage ? { extraUsage: inp.extraUsage } : {}) } : undefined;
+}
+
+// ---------------------------------------------------------------------------
+// Inferred from Claude Code's cache: one model cut to 5 minutes (J1)
+// ---------------------------------------------------------------------------
+
+/**
+ * The first Claude Code whose cache lifetime is known to say "usage
+ * credits". 2.1.331 and 2.1.332 (read from their binaries) choose, for a
+ * subscriber's main conversation: a setting first (FORCE_PROMPT_CACHING_5M,
+ * CLAUDE_CODE_PROMPT_CACHE_TTL, `promptCacheTtl`, ENABLE_PROMPT_CACHING_1H;
+ * CLAUDE_CODE_MESSAGES_PROMPT_CACHE_TTL=5m cuts 1 hour to 5 minutes), then
+ * 5 minutes while on usage credits (`isUsingOverage`, or an extra-usage
+ * status under a server flag), else 1 hour. 2.1.311 also cut some models to
+ * 5 minutes by a server flag (`live_5m_cache`), and 2.1.293 to 2.1.321
+ * wrote 5-minute stretches no ledger can explain, so earlier versions are
+ * not read.
+ */
+export const CACHE_CREDITS_FROM = "2.1.331";
+/** Inside a stretch, up to this many 1-hour writes in a row and then a 5-minute one do not end it (a session that had not yet met the switch). */
+const STRAY_1H = 2;
+/** An hour with no 5-minute write of the model ends a stretch. */
+const STRETCH_GAP_MS = HOUR;
+/** Fewer 5-minute writes than this are not a stretch. */
+const MIN_FIVE = 5;
+/** Another model is steady with at least this many 1-hour writes in the stretch, and this share of its writes at 1 hour. */
+const MIN_STEADY = 2;
+const STEADY_SHARE = 0.9;
+/** Rows this long before the period are read for the 1-hour writes a stretch starts from. */
+const CACHE_CONTEXT_MS = 12 * HOUR;
+
+/** One main-thread request, as the cache inference reads it. */
+export interface CacheRow {
+  ts: number;
+  model?: string;
+  /** Its cache write: any 1-hour tokens, 5-minute tokens only, or none. */
+  ttl?: "1h" | "5m";
+  /** Its transcript: one session. */
+  session: string;
+  /** The Claude Code that sent it. */
+  version?: string;
+  /** At list price, as `spend` prices it. */
+  usd: number;
+}
+
+/** A stretch in which one model's cache went to 5 minutes while another model's stayed at 1 hour. */
+export interface CacheStretch {
+  model: string;
+  /** Its first and last 5-minute write. */
+  from: number;
+  to: number;
+  /** The model's main-thread requests from `from` to `to` in the period, and their dollars at list prices: an estimate of what usage credits paid. */
+  requests: number;
+  usd: number;
+  /** Of `requests`: those that wrote the cache at 5 minutes. */
+  fiveMinute: number;
+  /** The model that kept writing 1 hour meanwhile. */
+  steady: string;
+}
+
+const versionParts = (v: string): number[] => v.split(/[-+]/)[0].split(".").map((x) => Number(x) || 0);
+
+/** `v` is `min` or later (a missing version is not). */
+export function versionAtLeast(v: string | undefined, min: string): boolean {
+  if (!v) return false;
+  const a = versionParts(v), b = versionParts(min);
+  for (let i = 0; i < Math.max(a.length, b.length); i++) if ((a[i] ?? 0) !== (b[i] ?? 0)) return (a[i] ?? 0) > (b[i] ?? 0);
+  return true;
+}
+
+/**
+ * The stretches past a limit that Claude Code's own cache shows. Pure: `rows`
+ * are main-thread requests only (no subagent, no sidechain), from folders
+ * where no setting fixes the cache's lifetime, on a subscription. The rule:
+ *
+ *  - only rows from Claude Code CACHE_CREDITS_FROM or later count;
+ *  - a stretch is one model's run of 5-minute writes, across sessions; a
+ *    1-hour write of that model ends it unless at most STRAY_1H of them are
+ *    followed by a 5-minute one, and so does an hour with none;
+ *  - it needs MIN_FIVE 5-minute writes, a session in it whose previous write
+ *    on that model was 1 hour (the switch, seen inside one session: never a
+ *    session that wrote 5 minutes from its start, as an API key does), and
+ *    another model that kept writing 1 hour meanwhile (MIN_STEADY writes,
+ *    STEADY_SHARE of them): a cut every model shared (a server-side default,
+ *    the weekly limit the % readings already cover) is not counted;
+ *  - its requests are all that model's main-thread requests from its first
+ *    to its last 5-minute write within [since, until], less those `counted`
+ *    (the ledger's readings already speak for them).
+ */
+export function cacheStretchesOf(rows: CacheRow[], opts: { since?: number; until?: number; counted?: (ts: number) => boolean } = {}): CacheStretch[] {
+  const since = opts.since ?? -Infinity, until = opts.until ?? Infinity;
+  const rs = rows.filter((r) => r.model && versionAtLeast(r.version, CACHE_CREDITS_FROM)).sort((a, b) => a.ts - b.ts);
+  const models = [...new Set(rs.map((r) => r.model!))];
+  const out: CacheStretch[] = [];
+  for (const model of models) {
+    const own = rs.filter((r) => r.model === model);
+    const writes = own.filter((r) => r.ttl);
+    let i = 0;
+    while (i < writes.length) {
+      if (writes[i].ttl !== "5m") { i++; continue; }
+      let last = i, k = i + 1;
+      while (k < writes.length && writes[k].ts - writes[last].ts <= STRETCH_GAP_MS) {
+        if (writes[k].ttl === "5m") { last = k; k++; continue; }
+        let n = k;
+        while (n < writes.length && writes[n].ttl === "1h" && n - k < STRAY_1H) n++;
+        if (n < writes.length && writes[n].ttl === "5m" && writes[n].ts - writes[last].ts <= STRETCH_GAP_MS) { k = n; continue; }
+        break;
+      }
+      const fives = writes.slice(i, last + 1).filter((r) => r.ttl === "5m");
+      i = last + 1;
+      if (fives.length < MIN_FIVE) continue;
+      const from = fives[0].ts, to = fives[fives.length - 1].ts;
+      if (to < since || from > until) continue;
+      // Some session's write on this model just before its first 5-minute one was 1 hour.
+      const switched = [...new Set(fives.map((r) => r.session))].some((s) => {
+        let j = writes.indexOf(fives.find((r) => r.session === s)!) - 1;
+        while (j >= 0 && writes[j].session !== s) j--;
+        return j >= 0 && writes[j].ttl === "1h";
+      });
+      if (!switched) continue;
+      const steady = models.filter((m) => m !== model).map((m) => {
+        const w = rs.filter((r) => r.model === m && r.ttl && r.ts >= from && r.ts <= to);
+        return { m, oneHour: w.filter((r) => r.ttl === "1h").length, n: w.length };
+      }).filter((x) => x.oneHour >= MIN_STEADY && x.oneHour >= STEADY_SHARE * x.n).sort((a, b) => b.oneHour - a.oneHour)[0];
+      if (!steady) continue;
+      const inside = own.filter((r) => r.ts >= from && r.ts <= to && r.ts >= since && r.ts <= until && !opts.counted?.(r.ts));
+      if (!inside.length) continue;
+      out.push({ model, from, to, requests: inside.length, usd: inside.reduce((n, r) => n + r.usd, 0), fiveMinute: inside.filter((r) => r.ttl === "5m").length, steady: steady.m });
+    }
+  }
+  return out.sort((a, b) => a.from - b.from);
+}
+
+const num = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0);
+
+/** One main transcript's requests, main thread only, each with its cache write and Claude Code's version, priced as `spend` prices them. */
+function mainCacheRows(file: string, since: number, until: number, runRows: Set<string>): CacheRow[] {
+  const points = claudeFileUsage(file, since, until, runRows);
+  const ttl = new Map<string, "1h" | "5m">();
+  for (const e of rowsOf(file, USAGE_ROWS) as Array<Record<string, any>>) {
+    const m = e?.message;
+    if (e?.type !== "assistant" || typeof m?.id !== "string" || ttl.has(m.id) || !m.usage?.cache_creation) continue;
+    const cc = m.usage.cache_creation;
+    if (num(cc.ephemeral_1h_input_tokens) > 0) ttl.set(m.id, "1h");
+    else if (num(cc.ephemeral_5m_input_tokens) > 0) ttl.set(m.id, "5m");
+  }
+  let hosts: Array<{ ts: number; v?: string }> = [];
+  try { hosts = rowsOf(file, HOST_ROWS); } catch { /* no version: the rows are not read */ }
+  const out: CacheRow[] = [];
+  let h = 0;
+  for (const p of points.sort((a, b) => a.ts - b.ts)) {
+    if (p.sidechain) continue;
+    while (h + 1 < hosts.length && hosts[h + 1].ts <= p.ts) h++;
+    const w = p.id ? ttl.get(p.id) : undefined;
+    out.push({ ts: p.ts, ...(p.model ? { model: p.model } : {}), ...(w ? { ttl: w } : {}), session: file, ...(hosts[h]?.v ? { version: hosts[h].v } : {}), usd: p.usd });
+  }
+  return out;
+}
+
+/** Signed in to a Claude subscription: `oauthAccount` in `~/.claude.json`. */
+export function signedInToClaude(home?: string, env: NodeJS.ProcessEnv = process.env): boolean {
+  try {
+    const j = JSON.parse(readFileSync(claudeJsonPath(home, env), "utf8"));
+    return Boolean(j?.oauthAccount && typeof j.oauthAccount === "object");
+  } catch {
+    return false;
+  }
+}
+
+/** The folder a transcript ran in: the first `cwd` in its head. */
+function transcriptCwd(file: string): string | undefined {
+  let fd: number | undefined;
+  try {
+    fd = openSync(file, "r");
+    const buf = Buffer.alloc(64 * 1024);
+    const n = readSync(fd, buf, 0, buf.length, 0);
+    const m = /"cwd":("(?:[^"\\]|\\.)*")/.exec(buf.toString("utf8", 0, n));
+    return m ? JSON.parse(m[1]) : undefined;
+  } catch {
+    return undefined;
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+  }
+}
+
+const truthy = (v: string): boolean => v !== "0" && v.toLowerCase() !== "false";
+
+/**
+ * Why Claude Code's cache lifetime in `cwd` says nothing about usage
+ * credits, as the settings and environment stand now: a setting or variable
+ * fixes it, or requests there bill an API key or a cloud provider (no
+ * subscription). Undefined when nothing does. Never names a key's value.
+ */
+export function cacheTtlFixed(cwd: string | undefined, home?: string, env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const sources = settingsSources({ ...(home ? { home } : {}), cwd: cwd ?? home ?? process.cwd(), env });
+  const ttl = effectiveTtl("main", sources, env);
+  if (ttl.value !== undefined) return ttl.where;
+  const clamp = effectiveEnv("CLAUDE_CODE_MESSAGES_PROMPT_CACHE_TTL", sources, env);
+  if (clamp?.value === "5m") return clamp.where;
+  for (const name of ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"]) if (effectiveEnv(name, sources, env)) return `${name} is set`;
+  for (const name of ["CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"]) {
+    const e = effectiveEnv(name, sources, env);
+    if (e && truthy(e.value)) return `${name} is set`;
+  }
+  const helper = sources.find((s) => s.settings.apiKeyHelper);
+  return helper ? `apiKeyHelper in ${helper.path}` : undefined;
+}
+
+export interface CacheCreditsOptions {
+  now?: number;
+  /** Main Claude Code transcripts to read (tests); default every one in the period. */
+  claudePaths?: string[];
+  home?: string;
+  env?: NodeJS.ProcessEnv;
+  /** `~/.claude.json`'s word on extra usage (tests); null: not read. Off: nothing is inferred. */
+  extraUsage?: ExtraUsage | null;
+  /** Signed in to a subscription (tests); default `oauthAccount` in `~/.claude.json`. */
+  subscribed?: boolean;
+  /** The ledger's readings (creditsInputs): a request they speak for is theirs, not counted again. */
+  inputs?: CreditsInputs;
+}
+
+/** A request the ledger already speaks for: a credits reading stands for it, or it falls in a window at 100% (with extra usage not off). */
+function ledgerSpeaksFor(inp: CreditsInputs): (ts: number) => boolean {
+  const overage = [...inp.overage].sort((a, b) => a.ts - b.ts);
+  const spans = inp.extraUsage?.enabled === false ? [] : spentSpans(inp.readings);
+  return (ts) => headerAt(overage, ts) !== undefined || spans.some((s) => ts > s.from && ts <= s.to);
+}
+
+/**
+ * The cache's stretches past a limit from `since` to now, on this machine:
+ * nothing unless signed in to a subscription with extra usage not off. The
+ * main transcripts of the period (and CACHE_CONTEXT_MS before, for the
+ * 1-hour writes a stretch starts from); a transcript whose folder fixes the
+ * cache's lifetime or bills an API key (cacheTtlFixed) is left out. Never
+ * throws: a report's own figures must not be lost to it.
+ */
+export function cacheCredits(since: number, opts: CacheCreditsOptions = {}): CacheStretch[] {
+  try {
+    const now = opts.now ?? Date.now();
+    const env = opts.env ?? process.env;
+    const extra = opts.extraUsage === null ? undefined : opts.extraUsage ?? readExtraUsage(opts.home, env);
+    if (extra?.enabled === false) return [];
+    if (!(opts.subscribed ?? signedInToClaude(opts.home, env))) return [];
+    const from = since - CACHE_CONTEXT_MS;
+    const files = claudeUsageFiles(from, opts.claudePaths).filter((f) => !f.subagent).map((f) => f.file);
+    prescan([{ paths: files, extractors: [USAGE_ROWS, HOST_ROWS] }]);
+    const runRows = new Set<string>();
+    const byFile = new Map<string, CacheRow[]>();
+    for (const f of files) {
+      try {
+        byFile.set(f, mainCacheRows(f, from, now, runRows));
+      } catch {
+        /* an unreadable transcript is skipped */
+      }
+    }
+    const counted = opts.inputs ? ledgerSpeaksFor(opts.inputs) : undefined;
+    const find = () => cacheStretchesOf([...byFile.values()].flat(), { since, until: now, ...(counted ? { counted } : {}) });
+    let found = find();
+    if (!found.length) return found;
+    // Only the transcripts near a stretch are checked against their folder's settings; any left out, the stretches are found again.
+    const fixed = new Map<string, boolean>();
+    let dropped = false;
+    for (const [f, rows] of byFile) {
+      if (!rows.some((r) => found.some((s) => r.ts >= s.from - CACHE_CONTEXT_MS && r.ts <= s.to))) continue;
+      const cwd = transcriptCwd(f) ?? "";
+      if (!fixed.has(cwd)) fixed.set(cwd, cacheTtlFixed(cwd || undefined, opts.home, env) !== undefined);
+      if (fixed.get(cwd)) { byFile.delete(f); dropped = true; }
+    }
+    if (dropped) found = find();
+    return found;
+  } catch {
+    return [];
+  }
+}
+
+/** "Nov 27 09:59-13:22", or "Nov 27 23:10-Nov 28 01:20": local time. */
+function spanText(from: number, to: number): string {
+  const day = (ms: number) => new Date(ms).toLocaleDateString("en-US", { month: "short", day: "numeric" });
+  const t = (ms: number) => { const d = new Date(ms); return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`; };
+  return day(from) === day(to) ? `${day(from)} ${t(from)}-${t(to)}` : `${day(from)} ${t(from)}-${day(to)} ${t(to)}`;
+}
+
+/**
+ * One stretch in plain words: "Nov 27 09:59-13:22: Fable 5.2 ran past its
+ * limit (Claude Code cut its cache to 5 minutes, which it does only on usage
+ * credits): 365 requests, about $93 at API list prices (an estimate)."
+ */
+export function cacheStretchLine(s: CacheStretch): string {
+  const n = `${s.requests.toLocaleString("en-US")} ${s.requests === 1 ? "request" : "requests"}`;
+  return `${spanText(s.from, s.to)}: ${modelLabel(s.model)} ran past its limit (Claude Code cut its cache to 5 minutes, which it does only on usage credits): ${n}, about ${dollars(s.usd)} ${AT_LIST_PRICES}.`;
 }
 
 // ---------------------------------------------------------------------------

@@ -55,7 +55,7 @@ import { clineCalls } from "./cline.js";
 import { addModifiers, isUnbilledModel, NO_MODIFIERS, openAIUsage, priceChangedText, priceEndWord, requestCost } from "./pricing.js";
 import { managedSourcesLine, orgRates, orgRatesLine, priceBasis } from "./orgrates.js";
 import { compareSessions, renderComparison } from "./ccost.js";
-import { AT_LIST_PRICES, creditsInputs, creditsOf, nothingPast, whenText } from "./credits.js";
+import { AT_LIST_PRICES, cacheCredits, cacheStretchLine, creditsInputs, creditsOf, nothingPast, whenText } from "./credits.js";
 /**
  * What spend's dollars are: each request as it was billed (its tier, fast mode,
  * US-only, web searches) at list rates, or at the organization's rates.
@@ -862,6 +862,10 @@ export function spendReport(days = 30, opts = {}) {
         if (c.requests)
             report.credits = { usd: c.usd, requests: c.requests, claudeUsd: claude.reduce((n, it) => n + it.usd, 0), fromHeaders: c.fromHeaders, inferred: c.inferred, since: c.episodes[0].ranOutAt };
     }
+    // A model whose cache Claude Code cut to 5 minutes while another kept 1 hour: past its own limit (J1).
+    const stretches = cacheCredits(since, { now: until, inputs: inp, ...(opts.claudePaths ? { claudePaths: opts.claudePaths } : {}), ...(opts.home ? { home: opts.home } : {}), ...(opts.extraUsage !== undefined ? { extraUsage: opts.extraUsage } : {}) });
+    if (stretches.length)
+        report.cacheCredits = stretches;
     const progress = opts.progress === false ? undefined : claudeProgressSummaries(since, until, opts.claudePaths, opts.progress);
     return progress ? { ...report, progressSummaries: progress } : report;
 }
@@ -947,6 +951,11 @@ export function renderSpend(r, top = 8) {
         lines.push(`${"Total".padEnd(14)}${usd(r.usd).padStart(11)}`);
     if (r.credits)
         lines.push(...creditsSplitLines(r.credits, r.until));
+    if (r.cacheCredits?.length) {
+        lines.push("");
+        for (const c of r.cacheCredits)
+            lines.push(...wrapLines(cacheStretchLine(c), "", "  "));
+    }
     const list = (title, rows, more) => {
         lines.push("", title);
         for (const x of rows)
