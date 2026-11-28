@@ -9,7 +9,9 @@
  *    adds up);
  *  - compacted on return: the cold-resume replay's estimate (coldresume.ts),
  *    /compact right after the return, net of the compaction, counting what it
- *    saves on the requests after it until the next return;
+ *    saves on the requests after it until the next return; the returns Claude
+ *    Code's own idle compaction would have taken (2.1.332+, or an earlier
+ *    version once updated) are said apart, so the advice is not counted twice;
  *  - kept warm: a cache read of the whole context every 55 minutes while away
  *    (4.5 minutes on a 5-minute cache), so the return reads the context
  *    instead of writing it. A ping is the context at the cache-read rate plus
@@ -33,7 +35,8 @@
  */
 import { listSessions, isClaudeSession, replyCounter } from "./session.js";
 import { rowsOf } from "./scan.js";
-import { coldResumeEvents, REQUEST_ROWS, writtenTtlMs } from "./coldresume.js";
+import { addToSplit, coldResumeEvents, emptyIdleSplit, idleSplitText, limitAt, REQUEST_ROWS, writtenTtlMs } from "./coldresume.js";
+import { readClaudeReadings } from "./limits.js";
 import { rateCard, ratesAt, requestCost } from "./pricing.js";
 import { formatTokens, realModel } from "./tokens.js";
 const MIN = 60_000;
@@ -67,7 +70,7 @@ export function pingUsd(contextTokens, p) {
     return (contextTokens * p.cacheReadPerM + PING_PROMPT_TOKENS * p.inputPerM + PING_OUTPUT_TOKENS * p.outputPerM) / 1e6;
 }
 /** One transcript's cold returns, pauses and re-added segments; `now` ends the last pause. */
-export function coldReturnsInTranscript(path, since = 0, now = Date.now(), runRows, coldRows) {
+export function coldReturnsInTranscript(path, since = 0, now = Date.now(), runRows, coldRows, limit) {
     const returns = [], pauses = [], readded = [];
     const sighting = replyCounter(runRows);
     const boundaries = new Set();
@@ -152,11 +155,14 @@ export function coldReturnsInTranscript(path, since = 0, now = Date.now(), runRo
     }
     // Compacted on return: the cold-resume replay's figure for the same request.
     if (returns.length) {
-        const net = new Map(coldResumeEvents(path, undefined, undefined, coldRows).map((c) => [c.at, c.netUsd]));
+        const net = new Map(coldResumeEvents(path, undefined, undefined, coldRows, limit).map((c) => [c.at, c]));
         for (const r of returns) {
-            const n = net.get(r.at);
-            if (n !== undefined)
-                r.compactedUsd = r.billedUsd - n;
+            const c = net.get(r.at);
+            if (c === undefined)
+                continue;
+            r.compactedUsd = r.billedUsd - c.netUsd;
+            if (c.idle)
+                r.idle = c.idle;
         }
     }
     return { returns, pauses, readded };
@@ -202,9 +208,15 @@ export function coldReturns(days = 30, paths, now = Date.now()) {
     const targets = paths ?? listSessions(10_000).filter((s) => isClaudeSession(s) && s.modifiedAt.getTime() >= since).map((s) => s.path);
     const returns = [], pauses = [], readded = [];
     const runRows = new Set(), coldRows = new Set();
+    // The limits ledger, for Claude Code's own idle compaction (it skips a session at 70% of a limit).
+    let limit;
+    try {
+        limit = limitAt(readClaudeReadings(since - 8 * 86_400_000));
+    }
+    catch { /* no ledger */ }
     for (const p of targets) {
         try {
-            const one = coldReturnsInTranscript(p, since, now, runRows, coldRows);
+            const one = coldReturnsInTranscript(p, since, now, runRows, coldRows, limit);
             returns.push(...one.returns);
             pauses.push(...one.pauses);
             readded.push(...one.readded);
@@ -215,6 +227,10 @@ export function coldReturns(days = 30, paths, now = Date.now()) {
     }
     const policies = KEEP_WARM_HOURS.map((h) => keepWarmPolicy(pauses, h));
     const best = policies.reduce((b, p) => (p.netUsd > (b?.netUsd ?? 0) ? p : b), undefined);
+    const idle = emptyIdleSplit();
+    for (const r of returns)
+        if (r.compactedUsd !== undefined)
+            addToSplit(idle, r.idle, r.billedUsd - r.compactedUsd);
     return {
         days,
         returns: returns.length,
@@ -227,7 +243,25 @@ export function coldReturns(days = 30, paths, now = Date.now()) {
         best,
         readded: readded.sort((a, b) => b.extraWriteUsd - a.extraWriteUsd),
         largest: [...returns].sort((a, b) => b.rewriteUsd - a.rewriteUsd).slice(0, 10),
+        idle,
+        offered: returns.filter((r) => r.compactedUsd !== undefined).length,
     };
+}
+/** `text` in lines of at most `width` characters. */
+function wrapAt(text, width) {
+    const out = [];
+    let line = "";
+    for (const w of text.split(" ")) {
+        if (line && line.length + 1 + w.length > width) {
+            out.push(line);
+            line = w;
+        }
+        else
+            line = line ? `${line} ${w}` : w;
+    }
+    if (line)
+        out.push(line);
+    return out;
 }
 /** "$1,925", "$12.26", "$0". */
 function money(n) {
@@ -250,6 +284,12 @@ export function renderColdReturns(r) {
             out.push(`  ${g.bucket.padEnd(6)} ${String(g.returns).padStart(7)} ${money(g.asItWentUsd).padStart(11)} ${money(g.compactedUsd).padStart(10)} ${money(g.keptWarmUsd).padStart(10)}  ${g.cheapest}`);
         }
         out.push("As it went: the returns as billed. Compacted: /compact right after the", "return, net of the compaction, with what it saves on the requests after it", "until the next return (offered over 150k tokens). Kept warm: a cache read of", "the whole context every 55 min while away (4.5 min on a 5-minute cache) and", `~${PING_OUTPUT_TOKENS} output tokens each, so the return reads it instead of writing it.`, "Each alone; the replay knows the gap, which a timer does not.");
+        // Of the compacted column, the part Claude Code's own idle compaction does: not yours to count twice.
+        const offered = r.byGap.reduce((n, g) => n + g.asItWentUsd - g.compactedUsd, 0);
+        const split = r.idle ?? emptyIdleSplit();
+        if (split.claude || split.older)
+            for (const t of idleSplitText(offered, r.offered ?? r.returns, split))
+                out.push(...wrapAt(t, 76));
         if (r.policies.some((p) => p.pings > 0)) {
             out.push("", "Keeping warm without knowing when you come back, for up to:");
             for (const p of r.policies) {

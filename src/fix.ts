@@ -71,6 +71,7 @@ import { claudeUsageFiles, USAGE_ROWS } from "./limits.js";
 import { compareSessions, suggestionsInGap, turnEnds } from "./ccost.js";
 import { SUGGESTION_PROMPT_TOKENS } from "./sidecost.js";
 import { rowsOf } from "./scan.js";
+import { idleSplitText, type IdleSplit } from "./coldresume.js";
 import { CODEX_COMPACT_KEY, CODEX_COMPACT_LIMIT, codexCompactOverrides, codexCompactSavedSince, codexConfigPath, renderCodexLimits, setTopLevelInt, topLevelValue, type CodexCompactReport } from "./codexcompact.js";
 
 export type FixId = "compact-window" | "cache-ttl" | "cache-ttl-subagents" | "autopilot" | "tool-search" | "prune" | "subagent-model" | "tool-output" | "codex-compact" | "progress-summaries" | "mcp-defer" | "desktop-tools-defer" | "prompt-suggestions";
@@ -148,8 +149,11 @@ export interface FixInputs {
   abComparison?: AbStoredResult;
   /** CLAUDE_CODE_SUBAGENT_MODEL as the user set it (their settings.json env, or the environment fix runs in): never overwritten. */
   subagentModelSet?: { value: string; where: string };
-  /** The /compact offer at cold returns: advice, not a setting; `hooked` when the every-prompt hook (or the plugin) is there to make it. */
-  coldResume?: { netUsd: number; returns: number; hooked: boolean };
+  /**
+   * The /compact offer at cold returns: advice, not a setting; `hooked` when the every-prompt hook (or the plugin) is there to make it.
+   * `idle`: the returns Claude Code's own idle compaction would have taken (coldresume.ts), said apart so they are not counted twice.
+   */
+  coldResume?: { netUsd: number; returns: number; hooked: boolean; idle?: IdleSplit };
   /** Keeping the cache warm while away, at the cap that nets most on this history (coldreturns.ts): a per-session command of the plugin's mod, not a setting. */
   keepWarm?: { hours: number; netUsd: number; pingUsd: number; keptWarm: number; returns: number };
   /** Every Bash and MCP result replayed at lower caps (tooloutput.ts). */
@@ -1344,6 +1348,7 @@ export function renderFixPlan(days: number, billedUsd: number, fixes: Fix[], sin
   }
   if (compactAdvice) {
     out.push(`  /compact when you come back to a big session after the cache expired: ${money(coldResume.netUsd)} over ${coldResume.returns} returns.`);
+    if (coldResume.idle) for (const t of idleSplitText(coldResume.netUsd, coldResume.returns, coldResume.idle)) out.push(`  ${t}`);
     out.push(coldResume.hooked
       ? "  The every-prompt hook offers it at those moments; say yes when it does."
       : `  Nothing points those moments out yet: ${command("install")} (or the Claude Code plugin) adds the hook that does.`);

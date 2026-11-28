@@ -14,7 +14,8 @@
 
 import { basename, dirname } from "node:path";
 import { AutoClearer, type AutoClearOptions } from "./autoclear.js";
-import { coldResumeEvents } from "./coldresume.js";
+import { addToSplit, coldResumeEvents, emptyIdleSplit, idleSplitText, limitAt, type IdleSplit } from "./coldresume.js";
+import { readClaudeReadings } from "./limits.js";
 import { listSessions, replyCounter, isClaudeSession } from "./session.js";
 import { rowsOf, type Extractor } from "./scan.js";
 import { billedCost, CACHE_WRITE_1H, CACHE_WRITE_5M, cacheWriteSplit, rateCard, ratesAt, requestCost, writeMultiplier, type ModelPricing } from "./pricing.js";
@@ -53,6 +54,8 @@ export interface SessionSavings {
   /** Returns to this session after the cache expired, and what /compact then would have saved. */
   coldResumes: number;
   coldResumeNetUsd: number;
+  /** Of them, the ones Claude Code's own idle compaction would have taken (coldresume.ts idleCompactionCase). */
+  coldResumeIdle?: IdleSplit;
 }
 
 /**
@@ -82,6 +85,8 @@ export interface SavingsReport {
   unreachableSessions: number;
   coldResumes: number;
   coldResumeNetUsd: number;
+  /** Of them, the ones Claude Code's own idle compaction would have taken: its part, and (before 2.1.332) the part it takes after an update. */
+  coldResumeIdle: IdleSplit;
 }
 
 type Msg = { role: string; content: Array<Record<string, unknown>> };
@@ -265,15 +270,15 @@ export const savingsRows = (replay = true): Extractor<any> => (replay ? REPLAY :
  * `coldRows` does the same for the cold-resume count, which reads the
  * transcript again after the replay has added its rows to `runRows`.
  */
-export function replaySession(path: string, options: AutoClearOptions = {}, since = 0, runRows?: Set<string>, coldRows?: Set<string>, makeClearer?: (model?: string) => ReplayClearer, replay = true): SessionSavings | undefined {
+export function replaySession(path: string, options: AutoClearOptions = {}, since = 0, runRows?: Set<string>, coldRows?: Set<string>, makeClearer?: (model?: string) => ReplayClearer, replay = true, limit?: (ts: number) => number | undefined): SessionSavings | undefined {
   // The default replay is kept between runs; another clearer or options are replayed afresh.
   const custom = makeClearer !== undefined || Object.keys(options).length > 0;
   const ex = custom ? replayExtractor(`replay.custom`, options, makeClearer ?? ((): ReplayClearer => new AutoClearer(options)), replay) : replay ? REPLAY : BILL;
-  return settleReplay(path, custom ? rowsOf<ReplayRow>(path, ex, { keep: false }) : rowsOf<ReplayRow>(path, ex), since, runRows, coldRows, replay);
+  return settleReplay(path, custom ? rowsOf<ReplayRow>(path, ex, { keep: false }) : rowsOf<ReplayRow>(path, ex), since, runRows, coldRows, replay, limit);
 }
 
 /** The report's figures for one transcript from its replay records: the period and the forks applied. */
-function settleReplay(path: string, rows: ReplayRow[], since: number, runRows: Set<string> | undefined, coldRows: Set<string> | undefined, replay: boolean): SessionSavings | undefined {
+function settleReplay(path: string, rows: ReplayRow[], since: number, runRows: Set<string> | undefined, coldRows: Set<string> | undefined, replay: boolean, limit?: (ts: number) => number | undefined): SessionSavings | undefined {
   // A reply first met in an earlier transcript (a fork's copy) is a copy here.
   const sighting = (uuid: string | undefined): "new" | "copy" => {
     if (!runRows || uuid === undefined) return "new";
@@ -332,7 +337,9 @@ function settleReplay(path: string, rows: ReplayRow[], since: number, runRows: S
   const mix = writeMultiplier(end?.w5 ?? 0, end?.w1 ?? 0);
   const usd = (a: ReturnType<typeof fresh>) => (a.readUsd + a.writeAtInput * mix) / 1e6;
   for (let i = 0; i < closed.length; i += 2) { baseUsd += usd(closed[i]); autoUsd += usd(closed[i + 1]); }
-  const cold = coldResumeEvents(path, undefined, undefined, coldRows).filter((c) => c.at >= since);
+  const cold = coldResumeEvents(path, undefined, undefined, coldRows, limit).filter((c) => c.at >= since);
+  const idle = emptyIdleSplit();
+  for (const c of cold) addToSplit(idle, c.idle, c.netUsd);
   const pct = baseUsd > 0 ? (baseUsd - autoUsd) / baseUsd : 0;
   const rawPct = baseRaw > 0 ? (baseRaw - autoRaw) / baseRaw : 0;
   const dir = basename(dirname(path));
@@ -352,6 +359,7 @@ function settleReplay(path: string, rows: ReplayRow[], since: number, runRows: S
     autopilotReachable: autopilotReaches(entrypoint),
     coldResumes: cold.length,
     coldResumeNetUsd: cold.reduce((n, c) => n + c.netUsd, 0),
+    ...(idle.claude || idle.older ? { coldResumeIdle: idle } : {}),
   };
 }
 
@@ -360,10 +368,13 @@ export function estimateSavings(days = 30, options: AutoClearOptions = {}, paths
   const targets = paths ?? listSessions(10_000).filter((s) => isClaudeSession(s) && s.modifiedAt.getTime() >= since).map((s) => s.path);
   const sessions: SessionSavings[] = [];
   const runRows = new Set<string>(), coldRows = new Set<string>();
+  // The limits ledger, for Claude Code's own idle compaction (it skips a session at 70% of a limit): a week before the period too.
+  let limit: ((ts: number) => number | undefined) | undefined;
+  try { limit = limitAt(readClaudeReadings(since - 8 * 86_400_000)); } catch { /* no ledger: the condition is not applied */ }
   for (const [i, p] of targets.entries()) {
     onProgress?.(i, targets.length);
     try {
-      const s = replaySession(p, options, since, runRows, coldRows, undefined, replay);
+      const s = replaySession(p, options, since, runRows, coldRows, undefined, replay, limit);
       if (s) sessions.push(s);
     } catch {
       /* one unreadable transcript must not sink the report */
@@ -392,7 +403,23 @@ export function estimateSavings(days = 30, options: AutoClearOptions = {}, paths
     unreachableSessions: sessions.filter((s) => !s.autopilotReachable).length,
     coldResumes: sum("coldResumes"),
     coldResumeNetUsd: sum("coldResumeNetUsd"),
+    coldResumeIdle: sessions.reduce((t, s) => {
+      const x = s.coldResumeIdle;
+      return x ? { claudeUsd: t.claudeUsd + x.claudeUsd, claude: t.claude + x.claude, olderUsd: t.olderUsd + x.olderUsd, older: t.older + x.older } : t;
+    }, emptyIdleSplit()),
   };
+}
+
+/** `text` in lines of at most `width` characters after `indent`. */
+function wrap(text: string, width: number, indent: string): string[] {
+  const out: string[] = [];
+  let line = "";
+  for (const w of text.split(" ")) {
+    if (line && line.length + 1 + w.length > width) { out.push(indent + line); line = w; }
+    else line = line ? `${line} ${w}` : w;
+  }
+  if (line) out.push(indent + line);
+  return out;
 }
 
 const tokens = (n: number) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)}B` : formatTokens(n));
@@ -434,6 +461,8 @@ export function renderSavings(r: SavingsReport, autopilotOn = false, cw?: Compac
   lines.push("   expired. Running /compact then, net of the compaction itself, would");
   lines.push("   have saved this. The every-prompt hook points these moments out, in");
   lines.push("   every Claude Code surface, the desktop app included.");
+  // Its part and yours, so the advice is not counted twice once Claude Code compacts those itself.
+  if (r.coldResumes > 0) for (const t of idleSplitText(Math.max(0, r.coldResumeNetUsd), r.coldResumes, r.coldResumeIdle ?? emptyIdleSplit())) lines.push(...wrap(t, 66, "   "));
   if (keepWarm && keepWarm.netUsd >= 1) {
     // Not a third column to add up: it replaces the re-write compaction cannot avoid.
     lines.push(`   Or keep the cache warm while away, up to ${keepWarm.hours} h: ${usd(keepWarm.netUsd)} net of`);

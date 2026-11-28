@@ -566,7 +566,7 @@ async function measureFixInputs(days: number): Promise<{ inputs: FixInputs; prun
       claudeCodeInstalls: claudeCodeInstallsFromEnv(),
       // …and whether any of the period's sessions ran on them.
       sessionHosts: sessionHosts(claudeTranscripts(days), Date.now() - days * 86_400_000),
-      coldResume: { netUsd: Math.max(0, report.coldResumeNetUsd), returns: report.coldResumes, hooked: claudePluginEnabled() || /context-doctor|cli\.js"?\s+hook/.test(JSON.stringify(userSettings.hooks?.UserPromptSubmit ?? [])) },
+      coldResume: { netUsd: Math.max(0, report.coldResumeNetUsd), returns: report.coldResumes, idle: report.coldResumeIdle, hooked: claudePluginEnabled() || /context-doctor|cli\.js"?\s+hook/.test(JSON.stringify(userSettings.hooks?.UserPromptSubmit ?? [])) },
       ...(keepWarm ? { keepWarm } : {}),
     },
   };

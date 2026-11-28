@@ -31,7 +31,13 @@
       "entrypoint": "cli",
       "autopilotReachable": true,
       "coldResumes": 2,
-      "coldResumeNetUsd": 4.331262199999999
+      "coldResumeNetUsd": 4.331262199999999,
+      "coldResumeIdle": {
+        "claudeUsd": 0,
+        "claude": 0,
+        "olderUsd": 3.5273613999999993,
+        "older": 1
+      }
     },
     {
       "path": "~/.claude/projects/-work-app/live.jsonl",
@@ -47,7 +53,13 @@
       "entrypoint": "cli",
       "autopilotReachable": true,
       "coldResumes": 1,
-      "coldResumeNetUsd": 4.959795200000001
+      "coldResumeNetUsd": 4.959795200000001,
+      "coldResumeIdle": {
+        "claudeUsd": 0,
+        "claude": 0,
+        "olderUsd": 4.959795200000001,
+        "older": 1
+      }
     },
     {
       "path": "~/.claude/projects/-work-app/s5.jsonl",
@@ -79,7 +91,13 @@
       "entrypoint": "cli",
       "autopilotReachable": true,
       "coldResumes": 2,
-      "coldResumeNetUsd": -2.27327225
+      "coldResumeNetUsd": -2.27327225,
+      "coldResumeIdle": {
+        "claudeUsd": 0,
+        "claude": 0,
+        "olderUsd": -1.41197575,
+        "older": 1
+      }
     },
     {
       "path": "~/.claude/projects/-work-app/s3.jsonl",
@@ -95,7 +113,13 @@
       "entrypoint": "claude-desktop",
       "autopilotReachable": false,
       "coldResumes": 1,
-      "coldResumeNetUsd": -0.58594
+      "coldResumeNetUsd": -0.58594,
+      "coldResumeIdle": {
+        "claudeUsd": 0,
+        "claude": 0,
+        "olderUsd": -0.58594,
+        "older": 1
+      }
     },
     {
       "path": "~/.claude/projects/-work-app/crlf.jsonl",
@@ -141,6 +165,12 @@
   "unreachableSessions": 1,
   "coldResumes": 13,
   "coldResumeNetUsd": 8.537577050000001,
+  "coldResumeIdle": {
+    "claudeUsd": 0,
+    "claude": 0,
+    "olderUsd": 6.489240850000001,
+    "older": 4
+  },
   "cacheMisses": {
     "days": 30,
     "transcripts": 8,
@@ -519,7 +549,14 @@
         "avoidedUsd": 63.67224649999999,
         "netUsd": 41.2371632
       },
-      "readded": []
+      "readded": [],
+      "idle": {
+        "claudeUsd": 0,
+        "claude": 0,
+        "olderUsd": 6.489240850000001,
+        "older": 4
+      },
+      "offered": 13
     }
   },
   "limitFit": null,

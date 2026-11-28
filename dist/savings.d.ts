@@ -12,6 +12,7 @@
  * the usage every transcript records, each request at its own model's price.
  */
 import { type AutoClearOptions } from "./autoclear.js";
+import { type IdleSplit } from "./coldresume.js";
 import { type Extractor } from "./scan.js";
 export interface SessionSavings {
     path: string;
@@ -38,6 +39,8 @@ export interface SessionSavings {
     /** Returns to this session after the cache expired, and what /compact then would have saved. */
     coldResumes: number;
     coldResumeNetUsd: number;
+    /** Of them, the ones Claude Code's own idle compaction would have taken (coldresume.ts idleCompactionCase). */
+    coldResumeIdle?: IdleSplit;
 }
 /**
  * The desktop app runs Claude Code "host-orchestrated": it sets
@@ -63,6 +66,8 @@ export interface SavingsReport {
     unreachableSessions: number;
     coldResumes: number;
     coldResumeNetUsd: number;
+    /** Of them, the ones Claude Code's own idle compaction would have taken: its part, and (before 2.1.332) the part it takes after an update. */
+    coldResumeIdle: IdleSplit;
 }
 /** What an arm needs from a clearer: autopilot's AutoClearer, or the simulated server-side rule (serverclear.ts). */
 export interface ReplayClearer {
@@ -80,7 +85,7 @@ export declare const savingsRows: (replay?: boolean) => Extractor<any>;
  * `coldRows` does the same for the cold-resume count, which reads the
  * transcript again after the replay has added its rows to `runRows`.
  */
-export declare function replaySession(path: string, options?: AutoClearOptions, since?: number, runRows?: Set<string>, coldRows?: Set<string>, makeClearer?: (model?: string) => ReplayClearer, replay?: boolean): SessionSavings | undefined;
+export declare function replaySession(path: string, options?: AutoClearOptions, since?: number, runRows?: Set<string>, coldRows?: Set<string>, makeClearer?: (model?: string) => ReplayClearer, replay?: boolean, limit?: (ts: number) => number | undefined): SessionSavings | undefined;
 export declare function estimateSavings(days?: number, options?: AutoClearOptions, paths?: string[], onProgress?: (done: number, total: number) => void, replay?: boolean): SavingsReport;
 /** Optional third lever, computed by compactwindow.ts and passed in by the CLI. */
 export interface CompactWindowLine {

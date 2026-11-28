@@ -52,6 +52,7 @@ import { type AbStoredResult } from "./abstore.js";
 import { type SubagentModelReplay } from "./subagentmodel.js";
 import { type ToolOutputReplay } from "./tooloutput.js";
 import { type ProgressSummaryEstimate, type SummaryRoute } from "./progresssummaries.js";
+import { type IdleSplit } from "./coldresume.js";
 import { type CodexCompactReport } from "./codexcompact.js";
 export type FixId = "compact-window" | "cache-ttl" | "cache-ttl-subagents" | "autopilot" | "tool-search" | "prune" | "subagent-model" | "tool-output" | "codex-compact" | "progress-summaries" | "mcp-defer" | "desktop-tools-defer" | "prompt-suggestions";
 export interface Fix {
@@ -150,11 +151,15 @@ export interface FixInputs {
         value: string;
         where: string;
     };
-    /** The /compact offer at cold returns: advice, not a setting; `hooked` when the every-prompt hook (or the plugin) is there to make it. */
+    /**
+     * The /compact offer at cold returns: advice, not a setting; `hooked` when the every-prompt hook (or the plugin) is there to make it.
+     * `idle`: the returns Claude Code's own idle compaction would have taken (coldresume.ts), said apart so they are not counted twice.
+     */
     coldResume?: {
         netUsd: number;
         returns: number;
         hooked: boolean;
+        idle?: IdleSplit;
     };
     /** Keeping the cache warm while away, at the cap that nets most on this history (coldreturns.ts): a per-session command of the plugin's mod, not a setting. */
     keepWarm?: {

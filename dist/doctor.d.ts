@@ -39,6 +39,21 @@ export declare function cacheTtlCheck(home?: string, env?: NodeJS.ProcessEnv): C
  * from its start to its last record. Undefined when none did.
  */
 export declare function claudeCodeCostCheck(days?: number, now?: number): Check | undefined;
+/**
+ * Claude Code's own idle compaction, where it should have run and did not
+ * (ROADMAP J4). From 2.1.332 it compacts an idle session under 70% of the
+ * limits too; when sessions on 2.1.332+ sat idle in the case it covers (a
+ * 1-hour cache, the minimum context, limits under 70%) and none of them was
+ * compacted while idle, it is off: for the account (a server flag; nothing
+ * on disk says), or by `"idleCompaction": false` (or, for the Desktop app's
+ * away summary, `"precomputeCompactionEnabled": false`) in settings.
+ * Undefined otherwise, including once one idle compaction is on record.
+ */
+export declare function idleCompactionCheck(days?: number, now?: number, opts?: {
+    home?: string;
+    cwd?: string;
+    env?: NodeJS.ProcessEnv;
+}): Check | undefined;
 export declare function unpricedModelsCheck(days?: number, now?: number, home?: string): Check | undefined;
 /**
  * The Desktop app's answer to its own auto-compact offer (appwindow.ts),

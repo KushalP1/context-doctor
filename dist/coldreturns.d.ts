@@ -9,7 +9,9 @@
  *    adds up);
  *  - compacted on return: the cold-resume replay's estimate (coldresume.ts),
  *    /compact right after the return, net of the compaction, counting what it
- *    saves on the requests after it until the next return;
+ *    saves on the requests after it until the next return; the returns Claude
+ *    Code's own idle compaction would have taken (2.1.332+, or an earlier
+ *    version once updated) are said apart, so the advice is not counted twice;
  *  - kept warm: a cache read of the whole context every 55 minutes while away
  *    (4.5 minutes on a 5-minute cache), so the return reads the context
  *    instead of writing it. A ping is the context at the cache-read rate plus
@@ -31,6 +33,7 @@
  * whose uuid the transcript already held, followed by a jump in context with
  * no real compaction between.
  */
+import { type IdleSplit } from "./coldresume.js";
 import { type ModelPricing } from "./pricing.js";
 /** A ping every this long keeps a 1-hour cache warm (5 minutes of margin)... */
 export declare const PING_EVERY_1H_MS: number;
@@ -66,6 +69,8 @@ export interface ColdReturn {
     rewriteUsd: number;
     /** Compacted on return: billed minus the compaction's net saving (undefined: not offered, under 150k or within 5 minutes of the lifetime). */
     compactedUsd?: number;
+    /** Whether Claude Code's own idle compaction would have taken it (coldresume.ts idleCompactionCase). */
+    idle?: "claude" | "older";
     /** Kept warm: billed without the re-write, plus the pings. A model switch misses anyway: no re-write avoided. */
     keptWarmUsd: number;
     pings: number;
@@ -130,9 +135,12 @@ export interface ColdReturnReport {
     readded: ReAdded[];
     /** For `--json`: the costliest returns. */
     largest: ColdReturn[];
+    /** Of the compacted column's saving, the returns Claude Code's own idle compaction would have taken, of `offered` (the returns /compact is offered on). */
+    idle: IdleSplit;
+    offered: number;
 }
 /** One transcript's cold returns, pauses and re-added segments; `now` ends the last pause. */
-export declare function coldReturnsInTranscript(path: string, since?: number, now?: number, runRows?: Set<string>, coldRows?: Set<string>): {
+export declare function coldReturnsInTranscript(path: string, since?: number, now?: number, runRows?: Set<string>, coldRows?: Set<string>, limit?: (ts: number) => number | undefined): {
     returns: ColdReturn[];
     pauses: Pause[];
     readded: ReAdded[];

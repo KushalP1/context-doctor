@@ -26,6 +26,7 @@ Last 30 days of your Claude Code sessions, $127 of input in the main conversatio
 
 Advice you act on
   /compact when you come back to a big session after the cache expired: $3.05 over 13 returns.
+  4 returns ($1.00) ran on Claude Code before 2.1.332, with a 1-hour cache, 200k+ tokens and limits under 70% (where the limits ledger has a reading): from 2.1.332 Claude Code's own idle compaction can take those while you are away (not if the computer sleeps through it), so after an update yours may be as little as $2.05.
   Nothing points those moments out yet: context-doctor install (or the Claude Code plugin) adds the hook that does.
   Keep the cache warm while you step away, up to 4 h: $38.87 net of $22.45 in pings (36 of 36 cold returns kept warm).
   /context-doctor-keep-warm 4h in Claude Code with the plugin, each time you leave; on a subscription the pings use your limit too. By gap: context-doctor cache-misses

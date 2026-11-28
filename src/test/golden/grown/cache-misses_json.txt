@@ -515,7 +515,8 @@
         "pings": 3,
         "pingUsd": 0.115168,
         "sameModel": true,
-        "compactedUsd": 10.37727575
+        "compactedUsd": 10.37727575,
+        "idle": "older"
       },
       {
         "path": "~/.claude/projects/-work-app/s4.jsonl",
@@ -581,7 +582,8 @@
         "pings": 3,
         "pingUsd": 0.07225060000000001,
         "sameModel": true,
-        "compactedUsd": -2.061663200000001
+        "compactedUsd": -2.061663200000001,
+        "idle": "older"
       },
       {
         "path": "~/.claude/projects/-work-app/s3.jsonl",
@@ -598,7 +600,8 @@
         "pings": 3,
         "pingUsd": 0.0656492,
         "sameModel": true,
-        "compactedUsd": 3.231564
+        "compactedUsd": 3.231564,
+        "idle": "older"
       },
       {
         "path": "~/.claude/projects/-work-app/s1.jsonl",
@@ -631,7 +634,8 @@
         "pings": 3,
         "pingUsd": 0.052307400000000004,
         "sameModel": true,
-        "compactedUsd": -1.3806493999999994
+        "compactedUsd": -1.3806493999999994,
+        "idle": "older"
       },
       {
         "path": "~/.claude/projects/-work-app/s3.jsonl",
@@ -666,7 +670,14 @@
         "sameModel": true,
         "compactedUsd": 2.2048288
       }
-    ]
+    ],
+    "idle": {
+      "claudeUsd": 0,
+      "claude": 0,
+      "olderUsd": 6.489240850000001,
+      "older": 4
+    },
+    "offered": 13
   }
 }
 

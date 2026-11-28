@@ -53,12 +53,138 @@ import { claudeDir } from "./claudedir.js";
  * returns after the machine slept through the compaction moment.
  */
 export const IDLE_COMPACT_NOTICE = "Compacted while idle";
-/** Claude Code's idle-compaction minimum when CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS is unset (2.1.299). */
+/**
+ * The same, as the Desktop app's Code tab and VS Code do it (2.1.314+): the
+ * summary is written while the person is away and swapped in at their next
+ * message once the cache has expired, so the boundary (`precomputed: true`)
+ * and this notice come at the return, not at ~54 minutes. On the author's
+ * machine 40 of these in 30 days (2.1.309 to 2.1.331), all in the Desktop
+ * app, which this file counted as none until 2026-11-28.
+ */
+export const IDLE_COMPACT_AWAY_NOTICE = "Compacted using a summary written while you were away";
+/** Claude Code's idle-compaction minimum when CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS is unset (2.1.299, unchanged in 2.1.332). */
 export const IDLE_COMPACT_MIN_TOKENS = 200_000;
+/** Its floor for CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS (2.1.332: `Math.max(1e5, ...)`). */
+export const IDLE_COMPACT_FLOOR_TOKENS = 100_000;
 
-/** The row Claude Code writes after an idle compaction's boundary. */
+/** The row Claude Code writes after an idle compaction's boundary (either kind). */
 export function isIdleCompactNotice(e: any): boolean {
-  return e?.type === "system" && typeof e.content === "string" && e.content.startsWith(IDLE_COMPACT_NOTICE);
+  return e?.type === "system" && typeof e.content === "string" && (e.content.startsWith(IDLE_COMPACT_NOTICE) || e.content.startsWith(IDLE_COMPACT_AWAY_NOTICE));
+}
+
+/**
+ * Claude Code 2.1.332 compacts an idle session near a usage limit too, up
+ * to a point. Through 2.1.331 it skipped any session whose limit status was
+ * not "allowed" ("near_limit"), so a warning on either window stopped it;
+ * from 2.1.332 it skips only a status that is rejected, or a warning at 70%
+ * or more of the window that raised it (`utilization < 0.7`, no surpassed
+ * threshold). Read from the two binaries. Everything else is unchanged: the
+ * 1-hour cache only, the 200k default (100k floor), at 90% of the cache's
+ * lifetime while it is still warm, `"idleCompaction": false` in settings to
+ * turn it off (and, for the Desktop app's away summary,
+ * `precomputeCompactionEnabled`), and a server flag per account.
+ */
+export const IDLE_COMPACT_UNDER_LIMIT_SINCE = "2.1.332";
+/** The share of a limit window (%) at which 2.1.332 still skips idle compaction. */
+export const IDLE_COMPACT_LIMIT_PCT = 70;
+/** Claude Code arms idle compaction for this share of the cache's lifetime after the last request (2.1.332's 0.9: ~54 minutes). */
+export const IDLE_COMPACT_AT = 0.9;
+
+/** a >= b, dotted versions; false when `a` is unknown. */
+function versionAtLeast(a: string | undefined, b: string): boolean {
+  if (!a) return false;
+  const x = a.split(/[.-]/).map((n) => parseInt(n, 10) || 0), y = b.split(".").map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) > (y[i] ?? 0);
+  return true;
+}
+
+/** A limit reading as the ledger keeps it (limits.ts LimitReading): only what this needs. */
+export interface LimitPoint { ts: number; window: string; pct: number; resetsAt?: number; windowMs?: number }
+
+/**
+ * How full the fuller of Claude's two limit windows was at `ts`, from the
+ * limits ledger: each window's latest reading at or before it, while that
+ * reading's window had not reset. Undefined when the ledger says nothing for
+ * that moment (no reading, or every one stale): the limit condition is then
+ * not applied.
+ */
+export function limitAt(readings: LimitPoint[]): (ts: number) => number | undefined {
+  const byWindow = new Map<string, LimitPoint[]>();
+  for (const r of readings) {
+    if (r.window !== "five_hour" && r.window !== "seven_day") continue;
+    (byWindow.get(r.window) ?? byWindow.set(r.window, []).get(r.window)!).push(r);
+  }
+  for (const list of byWindow.values()) list.sort((a, b) => a.ts - b.ts);
+  return (ts: number) => {
+    let most: number | undefined;
+    for (const list of byWindow.values()) {
+      let lo = 0, hi = list.length - 1, at = -1;
+      while (lo <= hi) { const mid = (lo + hi) >> 1; if (list[mid].ts <= ts) { at = mid; lo = mid + 1; } else hi = mid - 1; }
+      if (at < 0) continue;
+      const r = list[at];
+      const ends = r.resetsAt ?? r.ts + (r.windowMs ?? (r.window === "five_hour" ? 5 : 168) * HOUR_MS);
+      if (ts >= ends) continue;
+      most = Math.max(most ?? 0, r.pct);
+    }
+    return most;
+  };
+}
+
+/**
+ * Whether Claude Code's own idle compaction would have compacted a session
+ * left idle after request `prev` (ended at `prev.at`): its cache was the
+ * 1-hour one, its context at least the minimum, and neither limit window was
+ * at 70% or more then (when the ledger says). "claude": it ran on 2.1.332 or
+ * later, so Claude Code compacts it itself (when idle compaction is on for
+ * the account and the machine stays awake: an upper bound); "older": an
+ * earlier Claude Code, which would once updated. Undefined: it would not,
+ * or the transcript does not say which Claude Code ran it.
+ */
+export function idleCompactionCase(prev: { at: number; total: number; ttl: number; version?: string }, limit?: (ts: number) => number | undefined, minTokens = idleCompactMinTokens()): "claude" | "older" | undefined {
+  // A reply with no version recorded is not said to be either.
+  if (prev.ttl < HOUR_MS || prev.total < minTokens || !prev.version) return undefined;
+  const pct = limit?.(prev.at);
+  if (pct !== undefined && pct >= IDLE_COMPACT_LIMIT_PCT) return undefined;
+  return versionAtLeast(prev.version, IDLE_COMPACT_UNDER_LIMIT_SINCE) ? "claude" : "older";
+}
+
+/** Cold returns split by who would compact them (idleCompactionCase): their net /compact saving and count. */
+export interface IdleSplit {
+  claudeUsd: number;
+  claude: number;
+  olderUsd: number;
+  older: number;
+}
+
+export const emptyIdleSplit = (): IdleSplit => ({ claudeUsd: 0, claude: 0, olderUsd: 0, older: 0 });
+
+/** Add one cold return's net saving to the split. */
+export function addToSplit(s: IdleSplit, idle: "claude" | "older" | undefined, netUsd: number): void {
+  if (idle === "claude") { s.claudeUsd += netUsd; s.claude++; }
+  else if (idle === "older") { s.olderUsd += netUsd; s.older++; }
+}
+
+const usd0 = (n: number) => (Math.abs(n) >= 100 ? `$${Math.round(n).toLocaleString("en-US")}` : `$${n.toFixed(2)}`);
+
+/**
+ * The cold returns' /compact saving in two parts, in words: what Claude
+ * Code's own idle compaction does (2.1.332+), and what is yours to do. So
+ * the advice is not counted twice once Claude Code compacts those itself.
+ */
+export function idleSplitText(totalUsd: number, returns: number, s: IdleSplit, minTokens = idleCompactMinTokens()): string[] {
+  const k = `${Math.round(minTokens / 1000)}k`;
+  const when = `a 1-hour cache, ${k}+ tokens and limits under ${IDLE_COMPACT_LIMIT_PCT}% (where the limits ledger has a reading)`;
+  const plural = (n: number) => `${n} return${n === 1 ? "" : "s"}`;
+  const out: string[] = [];
+  // A part worth under a cent (returns /compact barely paid on) is not worth a sentence.
+  if (s.claude > 0 && s.claudeUsd >= 0.005) {
+    out.push(`Claude Code's own idle compaction could have taken ${plural(s.claude)} of these (${usd0(Math.max(0, s.claudeUsd))}): Claude Code ${IDLE_COMPACT_UNDER_LIMIT_SINCE}+, with ${when}. It did not (context-doctor doctor says why when it never runs). Yours: ${usd0(Math.max(0, totalUsd - s.claudeUsd))} over ${plural(returns - s.claude)}.`);
+  }
+  if (s.older > 0 && s.olderUsd >= 0.005) {
+    out.push(`${plural(s.older)} (${usd0(Math.max(0, s.olderUsd))}) ran on Claude Code before ${IDLE_COMPACT_UNDER_LIMIT_SINCE}, with ${when}: from ${IDLE_COMPACT_UNDER_LIMIT_SINCE} Claude Code's own idle compaction can take those while you are away (not if the computer sleeps through it), so after an update yours may be as little as ${usd0(Math.max(0, totalUsd - s.claudeUsd - s.olderUsd))}.`);
+  }
+  if (!s.claude && !s.older && returns > 0) out.push(`All of it is yours: Claude Code's own idle compaction skips these (under ${k} tokens, a 5-minute cache, or a limit at ${IDLE_COMPACT_LIMIT_PCT}%+).`);
+  return out;
 }
 
 /**
@@ -66,13 +192,14 @@ export function isIdleCompactNotice(e: any): boolean {
  * of `savings`, `overhead`'s session starts) take from a Claude Code
  * transcript, as rows of the same shape, cut to what they read: assistant
  * rows (id, model, usage, time, uuid, thread), compaction boundaries, idle
- * compaction notices, and the first user message with text (its length and
+ * compaction notices (either kind, as one), the Claude Code version of each
+ * reply and notice, and the first user message with text (its length and
  * whether it reads as code: what the token estimate needs of it). A later row of a
  * reply already kept, in the same thread and with usage, is left out: every
  * reader meets it as a repeat of that reply and skips it.
  */
 export const REQUEST_ROWS: Extractor<{ ids: Record<string, number>; user: boolean }> = {
-  id: "requests.3",
+  id: "requests.4",
   init: () => ({ ids: {}, user: false }),
   line(raw, row, out, st) {
     let e: any;
@@ -80,7 +207,7 @@ export const REQUEST_ROWS: Extractor<{ ids: Record<string, number>; user: boolea
     if (!e || typeof e !== "object") return;
     if (e.type === "system") {
       if (e.subtype === "compact_boundary") out.push(pick(e, ["type", "subtype", "isSidechain", "uuid", "timestamp"]));
-      else if (isIdleCompactNotice(e)) out.push(pick({ ...e, content: IDLE_COMPACT_NOTICE }, ["type", "subtype", "content", "isSidechain", "uuid", "timestamp"]));
+      else if (isIdleCompactNotice(e)) out.push(pick({ ...e, content: IDLE_COMPACT_NOTICE }, ["type", "subtype", "content", "isSidechain", "uuid", "timestamp", "version"]));
       return;
     }
     if (e.type === "user") {
@@ -99,14 +226,14 @@ export const REQUEST_ROWS: Extractor<{ ids: Record<string, number>; user: boolea
       if ((st.ids[m.id] ?? 0) & thread) return;
       if (m.usage) st.ids[m.id] = (st.ids[m.id] ?? 0) | thread;
     }
-    out.push(pick({ ...e, message: m && typeof m === "object" && !Array.isArray(m) ? pick({ ...m, usage: slimUsage(m.usage, { iterations: true }) }, ["id", "model", "usage"]) : m }, ["type", "isSidechain", "uuid", "timestamp", "message"]));
+    out.push(pick({ ...e, message: m && typeof m === "object" && !Array.isArray(m) ? pick({ ...m, usage: slimUsage(m.usage, { iterations: true }) }, ["id", "model", "usage"]) : m }, ["type", "isSidechain", "uuid", "timestamp", "message", "version"]));
   },
 };
 
 /** The context at which Claude Code's idle compaction acts, as it reads the environment. */
 export function idleCompactMinTokens(env: NodeJS.ProcessEnv = process.env): number {
   const n = Number(env.CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS);
-  return env.CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS && Number.isFinite(n) ? Math.max(100_000, n) : IDLE_COMPACT_MIN_TOKENS;
+  return env.CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS && Number.isFinite(n) ? Math.max(IDLE_COMPACT_FLOOR_TOKENS, n) : IDLE_COMPACT_MIN_TOKENS;
 }
 
 /**
@@ -364,6 +491,8 @@ export interface ColdResumeEvent {
   messagesAfter: number;
   /** Net USD compaction after the first reply would have saved (negative: cost). */
   netUsd: number;
+  /** Whether Claude Code's own idle compaction would have taken it (idleCompactionCase). */
+  idle?: "claude" | "older";
 }
 
 /**
@@ -380,9 +509,9 @@ export interface ColdResumeEvent {
  * session's copy of its parent's history shapes the timeline, but a resume
  * in it was counted under the transcript that met it first.
  */
-export function coldResumeEvents(path: string, idleMs?: number, minTokens = COLD_MIN_TOKENS, runRows?: Set<string>): ColdResumeEvent[] {
+export function coldResumeEvents(path: string, idleMs?: number, minTokens = COLD_MIN_TOKENS, runRows?: Set<string>, limit?: (ts: number) => number | undefined): ColdResumeEvent[] {
   /** `ttl`: how long the cache this request left behind lives (see writtenTtlMs). */
-  type Req = { at: number; total: number; card?: RateCard; copy: boolean; ttl: number } | "compact";
+  type Req = { at: number; total: number; card?: RateCard; copy: boolean; ttl: number; version?: string } | "compact";
   let ttl = HOUR_MS;
   const reqs: Req[] = [];
   let model: string | undefined, writes5m = 0, writes1h = 0;
@@ -402,7 +531,7 @@ export function coldResumeEvents(path: string, idleMs?: number, minTokens = COLD
     writes5m += w.fiveMinute;
     writes1h += w.oneHour;
     ttl = writtenTtlMs(u) ?? ttl;
-    reqs.push({ at, total, card: rateCard(model, u, at), copy: seen === "copy", ttl });
+    reqs.push({ at, total, card: rateCard(model, u, at), copy: seen === "copy", ttl, ...(typeof e.version === "string" ? { version: e.version } : {}) });
   });
   const mix = writeMultiplier(writes5m, writes1h);
   const real = reqs.filter((r) => r !== "compact");
@@ -434,7 +563,8 @@ export function coldResumeEvents(path: string, idleMs?: number, minTokens = COLD
     // The compaction re-reads the context just rebuilt and writes a summary;
     // the next request writes the fresh context.
     const cost = b.total * price.cacheReadPerM + SUMMARY_OUTPUT_TOKENS * price.outputPerM + AFTER_COMPACT_TOKENS * writePerM(ratesAt(b.card, AFTER_COMPACT_TOKENS), mix);
-    events.push({ at: b.at, tokens: b.total, messagesAfter: n, netUsd: (saved - cost) / 1e6 });
+    const idle = idleCompactionCase(a, limit);
+    events.push({ at: b.at, tokens: b.total, messagesAfter: n, netUsd: (saved - cost) / 1e6, ...(idle ? { idle } : {}) });
   }
   return events;
 }
@@ -475,4 +605,42 @@ export function coldResumeFollowThrough(
     if (times.some((t) => t >= o.ts && t - o.ts <= FOLLOW_MS)) compacted++;
   }
   return { offers: offers.length, compacted };
+}
+
+/**
+ * For `doctor`: in main transcripts written since `since`, the idle periods
+ * Claude Code 2.1.332+ would have compacted (idleCompactionCase "claude",
+ * idle past 90% of the hour, and no compaction before the next request), and
+ * the idle compactions it recorded on 2.1.332+ (either notice). Periods with
+ * none recorded mean idle compaction did not run: off for the account, or
+ * turned off in settings.
+ */
+export function idleCompactionSeen(paths: string[], since: number, limit?: (ts: number) => number | undefined, minTokens = idleCompactMinTokens()): { missed: number; compacted: number } {
+  let missed = 0, compacted = 0;
+  for (const path of paths) {
+    let rows: any[];
+    try { rows = rowsOf(path, REQUEST_ROWS); } catch { continue; }
+    let prev: { at: number; total: number; ttl: number; version?: string } | undefined;
+    let ttl = HOUR_MS;
+    const ids = new Set<string>();
+    for (const e of rows) {
+      if (!e || e.isSidechain) continue;
+      if (e.type === "system") {
+        if (isIdleCompactNotice(e) && versionAtLeast(e.version, IDLE_COMPACT_UNDER_LIMIT_SINCE) && Date.parse(e.timestamp) >= since) compacted++;
+        if (e.subtype === "compact_boundary" || isIdleCompactNotice(e)) prev = undefined;
+        continue;
+      }
+      if (e.type !== "assistant" || !e.message?.usage) continue;
+      const id = e.message.id;
+      if (typeof id === "string") { if (ids.has(id)) continue; ids.add(id); }
+      const u = e.message.usage;
+      const total = (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0);
+      const at = Date.parse(e.timestamp);
+      if (!(total > 0) || !Number.isFinite(at)) continue;
+      if (prev && prev.at >= since && at - prev.at > IDLE_COMPACT_AT * prev.ttl + COLD_MARGIN_MS && idleCompactionCase(prev, limit, minTokens) === "claude") missed++;
+      ttl = writtenTtlMs(u) ?? ttl;
+      prev = { at, total, ttl, ...(typeof e.version === "string" ? { version: e.version } : {}) };
+    }
+  }
+  return { missed, compacted };
 }

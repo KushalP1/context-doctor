@@ -70,6 +70,11 @@ until the next return (offered over 150k tokens). Kept warm: a cache read of
 the whole context every 55 min while away (4.5 min on a 5-minute cache) and
 ~100 output tokens each, so the return reads it instead of writing it.
 Each alone; the replay knows the gap, which a timer does not.
+4 returns ($6.49) ran on Claude Code before 2.1.332, with a 1-hour cache,
+200k+ tokens and limits under 70% (where the limits ledger has a reading):
+from 2.1.332 Claude Code's own idle compaction can take those while you are
+away (not if the computer sleeps through it), so after an update yours may
+be as little as $2.05.
 
 Keeping warm without knowing when you come back, for up to:
   1 h     168 pings   $12.81, 29 returns kept warm   $37.54, net $24.73

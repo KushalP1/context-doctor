@@ -34,7 +34,9 @@ import { codexDir } from "./codexdir.js";
 import { periodSpend, readBudget } from "./budget.js";
 import { sessionPriceThresholds } from "./sessionprice.js";
 import { claudeSpend, codexSpend } from "./spend.js";
-import { claudeUsageFiles } from "./limits.js";
+import { claudeUsageFiles, readClaudeReadings } from "./limits.js";
+import { IDLE_COMPACT_AT, IDLE_COMPACT_LIMIT_PCT, IDLE_COMPACT_UNDER_LIMIT_SINCE, idleCompactionSeen, idleCompactMinTokens, limitAt } from "./coldresume.js";
+import { effectiveEnv, settingsSources } from "./effective.js";
 import { compareSessions, comparisonCheck } from "./ccost.js";
 import { hasKnownPrice, isUnbilledModel, priceChangedText } from "./pricing.js";
 import { managedSourcesLine, orgRatesLine } from "./orgrates.js";
@@ -384,6 +386,45 @@ export function claudeCodeCostCheck(days = 30, now = Date.now()) {
     const items = claudeSpend(since, now);
     const tops = [...new Set(claudeUsageFiles(since).filter((f) => !f.subagent).map((f) => f.top))];
     return comparisonCheck(compareSessions(tops, items, since, now), days);
+}
+/**
+ * Claude Code's own idle compaction, where it should have run and did not
+ * (ROADMAP J4). From 2.1.332 it compacts an idle session under 70% of the
+ * limits too; when sessions on 2.1.332+ sat idle in the case it covers (a
+ * 1-hour cache, the minimum context, limits under 70%) and none of them was
+ * compacted while idle, it is off: for the account (a server flag; nothing
+ * on disk says), or by `"idleCompaction": false` (or, for the Desktop app's
+ * away summary, `"precomputeCompactionEnabled": false`) in settings.
+ * Undefined otherwise, including once one idle compaction is on record.
+ */
+export function idleCompactionCheck(days = 30, now = Date.now(), opts = {}) {
+    const since = now - days * 86_400_000;
+    const env = opts.env ?? process.env;
+    const sources = settingsSources({ home: opts.home, cwd: opts.cwd, env });
+    const min = effectiveEnv("CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS", sources, env);
+    const minTokens = idleCompactMinTokens(min ? { CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS: min.value } : {});
+    const paths = [...new Set(claudeUsageFiles(since).filter((f) => !f.subagent).map((f) => f.top))];
+    let limit;
+    try {
+        limit = limitAt(readClaudeReadings(since - 8 * 86_400_000));
+    }
+    catch { /* no ledger: the limit condition is not applied */ }
+    const seen = idleCompactionSeen(paths, since, limit, minTokens);
+    if (seen.missed === 0 || seen.compacted > 0)
+        return undefined;
+    const off = sources.find((x) => x.settings.idleCompaction === false);
+    const away = sources.find((x) => x.settings.precomputeCompactionEnabled === false);
+    const why = off
+        ? `"idleCompaction": false in ${tilde(off.path)} turns it off`
+        : away
+            ? `"precomputeCompactionEnabled": false in ${tilde(away.path)} turns off the Desktop app's and VS Code's kind`
+            : "Claude Code turns it on account by account, and it looks off for yours (nothing on this machine turns it off)";
+    const n = seen.missed;
+    return {
+        label: "Idle compaction",
+        status: "warn",
+        detail: `did not run: ${n} time${n === 1 ? "" : "s"} a session on Claude Code ${IDLE_COMPACT_UNDER_LIMIT_SINCE}+ sat idle over ${Math.round(IDLE_COMPACT_AT * 60)} minutes on a 1-hour cache with ${Math.round(minTokens / 1000)}k+ tokens and limits under ${IDLE_COMPACT_LIMIT_PCT}%, and none was compacted while idle in the last ${days} days. ${why}. Each such return writes the whole context again: context-doctor cache-misses prices them`,
+    };
 }
 export function unpricedModelsCheck(days = 30, now = Date.now(), home = homedir()) {
     const label = "Model prices";
@@ -967,6 +1008,15 @@ export async function runDoctor() {
             checks.push({ label: "Session price", status: "skip", detail: "off (CONTEXT_DOCTOR_NO_SESSION_PRICE=1)" });
         else if (hooked)
             checks.push({ label: "Session price", status: "ok", detail: `said once when a session passes ${at.map((t) => `$${t.toLocaleString("en-US")}`).join(", ").replace(/, ([^,]+)$/, " and $1")} (CONTEXT_DOCTOR_SESSION_PRICE to change; CONTEXT_DOCTOR_NO_SESSION_PRICE=1 for off)` });
+    }
+    // Claude Code's own idle compaction, where 2.1.332+ should have compacted and did not (J4).
+    try {
+        const c = idleCompactionCheck();
+        if (c)
+            checks.push(c);
+    }
+    catch {
+        /* an unreadable transcript or ledger is no finding */
     }
     // Requests the prompt cache never saw (anthropics/claude-code#111948), named by Claude Code version.
     try {

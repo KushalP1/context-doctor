@@ -44,16 +44,93 @@ import { type Extractor } from "./scan.js";
  * returns after the machine slept through the compaction moment.
  */
 export declare const IDLE_COMPACT_NOTICE = "Compacted while idle";
-/** Claude Code's idle-compaction minimum when CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS is unset (2.1.299). */
+/**
+ * The same, as the Desktop app's Code tab and VS Code do it (2.1.314+): the
+ * summary is written while the person is away and swapped in at their next
+ * message once the cache has expired, so the boundary (`precomputed: true`)
+ * and this notice come at the return, not at ~54 minutes. On the author's
+ * machine 40 of these in 30 days (2.1.309 to 2.1.331), all in the Desktop
+ * app, which this file counted as none until 2026-11-28.
+ */
+export declare const IDLE_COMPACT_AWAY_NOTICE = "Compacted using a summary written while you were away";
+/** Claude Code's idle-compaction minimum when CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS is unset (2.1.299, unchanged in 2.1.332). */
 export declare const IDLE_COMPACT_MIN_TOKENS = 200000;
-/** The row Claude Code writes after an idle compaction's boundary. */
+/** Its floor for CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS (2.1.332: `Math.max(1e5, ...)`). */
+export declare const IDLE_COMPACT_FLOOR_TOKENS = 100000;
+/** The row Claude Code writes after an idle compaction's boundary (either kind). */
 export declare function isIdleCompactNotice(e: any): boolean;
+/**
+ * Claude Code 2.1.332 compacts an idle session near a usage limit too, up
+ * to a point. Through 2.1.331 it skipped any session whose limit status was
+ * not "allowed" ("near_limit"), so a warning on either window stopped it;
+ * from 2.1.332 it skips only a status that is rejected, or a warning at 70%
+ * or more of the window that raised it (`utilization < 0.7`, no surpassed
+ * threshold). Read from the two binaries. Everything else is unchanged: the
+ * 1-hour cache only, the 200k default (100k floor), at 90% of the cache's
+ * lifetime while it is still warm, `"idleCompaction": false` in settings to
+ * turn it off (and, for the Desktop app's away summary,
+ * `precomputeCompactionEnabled`), and a server flag per account.
+ */
+export declare const IDLE_COMPACT_UNDER_LIMIT_SINCE = "2.1.332";
+/** The share of a limit window (%) at which 2.1.332 still skips idle compaction. */
+export declare const IDLE_COMPACT_LIMIT_PCT = 70;
+/** Claude Code arms idle compaction for this share of the cache's lifetime after the last request (2.1.332's 0.9: ~54 minutes). */
+export declare const IDLE_COMPACT_AT = 0.9;
+/** A limit reading as the ledger keeps it (limits.ts LimitReading): only what this needs. */
+export interface LimitPoint {
+    ts: number;
+    window: string;
+    pct: number;
+    resetsAt?: number;
+    windowMs?: number;
+}
+/**
+ * How full the fuller of Claude's two limit windows was at `ts`, from the
+ * limits ledger: each window's latest reading at or before it, while that
+ * reading's window had not reset. Undefined when the ledger says nothing for
+ * that moment (no reading, or every one stale): the limit condition is then
+ * not applied.
+ */
+export declare function limitAt(readings: LimitPoint[]): (ts: number) => number | undefined;
+/**
+ * Whether Claude Code's own idle compaction would have compacted a session
+ * left idle after request `prev` (ended at `prev.at`): its cache was the
+ * 1-hour one, its context at least the minimum, and neither limit window was
+ * at 70% or more then (when the ledger says). "claude": it ran on 2.1.332 or
+ * later, so Claude Code compacts it itself (when idle compaction is on for
+ * the account and the machine stays awake: an upper bound); "older": an
+ * earlier Claude Code, which would once updated. Undefined: it would not,
+ * or the transcript does not say which Claude Code ran it.
+ */
+export declare function idleCompactionCase(prev: {
+    at: number;
+    total: number;
+    ttl: number;
+    version?: string;
+}, limit?: (ts: number) => number | undefined, minTokens?: number): "claude" | "older" | undefined;
+/** Cold returns split by who would compact them (idleCompactionCase): their net /compact saving and count. */
+export interface IdleSplit {
+    claudeUsd: number;
+    claude: number;
+    olderUsd: number;
+    older: number;
+}
+export declare const emptyIdleSplit: () => IdleSplit;
+/** Add one cold return's net saving to the split. */
+export declare function addToSplit(s: IdleSplit, idle: "claude" | "older" | undefined, netUsd: number): void;
+/**
+ * The cold returns' /compact saving in two parts, in words: what Claude
+ * Code's own idle compaction does (2.1.332+), and what is yours to do. So
+ * the advice is not counted twice once Claude Code compacts those itself.
+ */
+export declare function idleSplitText(totalUsd: number, returns: number, s: IdleSplit, minTokens?: number): string[];
 /**
  * What the request replays (`cache-ttl`, `compact-window`, the cold returns
  * of `savings`, `overhead`'s session starts) take from a Claude Code
  * transcript, as rows of the same shape, cut to what they read: assistant
  * rows (id, model, usage, time, uuid, thread), compaction boundaries, idle
- * compaction notices, and the first user message with text (its length and
+ * compaction notices (either kind, as one), the Claude Code version of each
+ * reply and notice, and the first user message with text (its length and
  * whether it reads as code: what the token estimate needs of it). A later row of a
  * reply already kept, in the same thread and with usage, is left out: every
  * reader meets it as a repeat of that reply and skips it.
@@ -166,6 +243,8 @@ export interface ColdResumeEvent {
     messagesAfter: number;
     /** Net USD compaction after the first reply would have saved (negative: cost). */
     netUsd: number;
+    /** Whether Claude Code's own idle compaction would have taken it (idleCompactionCase). */
+    idle?: "claude" | "older";
 }
 /**
  * Replay a transcript's billed usage and price what compacting at each cold
@@ -181,7 +260,7 @@ export interface ColdResumeEvent {
  * session's copy of its parent's history shapes the timeline, but a resume
  * in it was counted under the transcript that met it first.
  */
-export declare function coldResumeEvents(path: string, idleMs?: number, minTokens?: number, runRows?: Set<string>): ColdResumeEvent[];
+export declare function coldResumeEvents(path: string, idleMs?: number, minTokens?: number, runRows?: Set<string>, limit?: (ts: number) => number | undefined): ColdResumeEvent[];
 /**
  * How often the cold-resume offer was acted on: offers (ledger events) whose
  * session has a compaction within an hour after. `sessionPaths` maps the
@@ -193,5 +272,17 @@ export declare function coldResumeFollowThrough(offers: {
     sid?: string;
 }[], sessionPaths: Map<string, string>): {
     offers: number;
+    compacted: number;
+};
+/**
+ * For `doctor`: in main transcripts written since `since`, the idle periods
+ * Claude Code 2.1.332+ would have compacted (idleCompactionCase "claude",
+ * idle past 90% of the hour, and no compaction before the next request), and
+ * the idle compactions it recorded on 2.1.332+ (either notice). Periods with
+ * none recorded mean idle compaction did not run: off for the account, or
+ * turned off in settings.
+ */
+export declare function idleCompactionSeen(paths: string[], since: number, limit?: (ts: number) => number | undefined, minTokens?: number): {
+    missed: number;
     compacted: number;
 };
