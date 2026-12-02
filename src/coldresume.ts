@@ -199,14 +199,15 @@ export function idleSplitText(totalUsd: number, returns: number, s: IdleSplit, m
  * reader meets it as a repeat of that reply and skips it.
  */
 export const REQUEST_ROWS: Extractor<{ ids: Record<string, number>; user: boolean }> = {
-  id: "requests.4",
+  id: "requests.5",
   init: () => ({ ids: {}, user: false }),
   line(raw, row, out, st) {
     let e: any;
     try { e = row(); } catch { return; }
     if (!e || typeof e !== "object") return;
     if (e.type === "system") {
-      if (e.subtype === "compact_boundary") out.push(pick(e, ["type", "subtype", "isSidechain", "uuid", "timestamp"]));
+      // What compact-window reads of it to tell the window in effect: the trigger, the context it read, whether it was written ahead (precomputed), and the version.
+      if (e.subtype === "compact_boundary") out.push(pick({ ...e, ...(e.compactMetadata && typeof e.compactMetadata === "object" ? { compactMetadata: pick(e.compactMetadata, ["trigger", "preTokens", "precomputed"]) } : {}) }, ["type", "subtype", "isSidechain", "uuid", "timestamp", "version", "compactMetadata"]));
       else if (isIdleCompactNotice(e)) out.push(pick({ ...e, content: IDLE_COMPACT_NOTICE }, ["type", "subtype", "content", "isSidechain", "uuid", "timestamp", "version"]));
       return;
     }

@@ -432,6 +432,12 @@ export interface CompactWindowLine {
   compactionsPerWeek: number;
   nowPerWeek: number;
   isCurrent: boolean;
+  /**
+   * Claude Code's own lower window, seen here with no window set (ROADMAP
+   * K1): `savedUsd` above is then only the sessions on other models, and
+   * this one's saving is Claude Code's, shown as already applied, not ranked.
+   */
+  claudeDefault?: { window: number; text: string; savedUsd: number };
 }
 
 export function renderSavings(r: SavingsReport, autopilotOn = false, cw?: CompactWindowLine, missLines?: string[], limitLines?: string[], lensLines?: string[], keepWarm?: { hours: number; netUsd: number; pingUsd: number }, sample = false): string {
@@ -481,9 +487,16 @@ export function renderSavings(r: SavingsReport, autopilotOn = false, cw?: Compac
     if (r.unreachableSessions > 0) lines.push(`   Terminal and IDE sessions only; ${r.unreachableSessions} desktop-app session${r.unreachableSessions === 1 ? "" : "s"} not reachable.`);
     if (!autopilotOn) lines.push("   Turn it on:  context-doctor autopilot on");
   }
-  if (cw) {
+  if (cw?.claudeDefault && cw.savedUsd < 1) {
+    // Claude Code does this now: not a lever of ours, so no figure in the ranking.
+    const cd = cw.claudeDefault;
+    lines.push("");
+    lines.push(`${`3. Compact earlier (${Math.round(cd.window / 1000)}k window)`.padEnd(34)}${"applied".padStart(9)}   by Claude Code`);
+    lines.push(...wrap(`${cd.text}. On these sessions it would have saved about ${usd(cd.savedUsd)}${pct(cd.savedUsd)}: Claude Code's saving, not context-doctor's, so not counted here. Nothing to set. Compare sizes: context-doctor compact-window`, 66, "   "));
+  } else if (cw) {
     lines.push("");
     lines.push(`${`3. Compact earlier (${Math.round(cw.window / 1000)}k window)`.padEnd(34)}${usd(Math.max(0, cw.savedUsd)).padStart(9)}${pct(Math.max(0, cw.savedUsd))}`);
+    if (cw.claudeDefault) lines.push(...wrap(`${cw.claudeDefault.text}; that part (about ${usd(cw.claudeDefault.savedUsd)}) is Claude Code's saving and not in this figure, which is only the sessions on other models.`, 66, "   "));
     lines.push(`   Claude Code's own auto-compact window${cw.isCurrent ? ", as you have it set" : ""}: automatic in every surface,`);
     lines.push(`   ${cw.compactionsPerWeek.toFixed(1)} compactions a week instead of ${cw.nowPerWeek.toFixed(1)}. Each keeps a summary, not the`);
     lines.push("   full history. Compare sizes: context-doctor compact-window");

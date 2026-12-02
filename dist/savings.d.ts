@@ -94,6 +94,16 @@ export interface CompactWindowLine {
     compactionsPerWeek: number;
     nowPerWeek: number;
     isCurrent: boolean;
+    /**
+     * Claude Code's own lower window, seen here with no window set (ROADMAP
+     * K1): `savedUsd` above is then only the sessions on other models, and
+     * this one's saving is Claude Code's, shown as already applied, not ranked.
+     */
+    claudeDefault?: {
+        window: number;
+        text: string;
+        savedUsd: number;
+    };
 }
 export declare function renderSavings(r: SavingsReport, autopilotOn?: boolean, cw?: CompactWindowLine, missLines?: string[], limitLines?: string[], lensLines?: string[], keepWarm?: {
     hours: number;

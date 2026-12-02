@@ -26,6 +26,15 @@
  *    the Anthropic API only). Claude Code uses one for its model when no
  *    environment variable or settings file sets a window (its "server"
  *    source), so this one is a window in effect.
+ *
+ * And from the 2.1.334 binary (ROADMAP "Research 2026-12-02", K1): its own
+ * "auto" window comes, per model, from a rollout setting Claude Code caches
+ * in `~/.claude.json` (`cachedGrowthBookFeatures.tengu_glimmering_blanket
+ * .windows`, e.g. `{ "claude-opus-5-5": 400000, ... }`; the notice it shows
+ * reads "Auto will now compact near {size} tokens instead of 1M"). The name
+ * is Claude Code's internal one and may change, so it is read as `listed`:
+ * which models the lower window is for, never as proof it is in effect.
+ * compactwindow.ts counts it only once a compaction near it is seen.
  */
 export type OfferChoice = "accept" | "keep" | "undo";
 /** One answer to the Desktop app's offer, the newest for its model. */
@@ -49,6 +58,11 @@ export interface AppWindows {
     }>;
     /** A settings file with autoCompactRaisedForLoad: true. */
     raisedForLoad?: string;
+    /** The per-model "auto" windows Claude Code's own cached rollout setting lists (2.1.334+), when any. */
+    listed?: Array<{
+        model: string;
+        window: number;
+    }>;
 }
 /** Read-only: ~/.claude.json and the settings files. Nothing found: empty lists. */
 export declare function readAppWindows(opts?: {

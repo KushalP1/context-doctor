@@ -19,6 +19,14 @@
  * share is applied to what the session was billed (its recorded usage at
  * list price): "as now" is the same billed figure `savings` shows, over the
  * same sessions (10+ requests in the window), so the two never disagree.
+ *
+ * Claude Code 2.1.334 sets its own "auto" window near 400k on most current
+ * 1M models (CHANGELOG: "Changed auto-compact's per-model auto setting to
+ * near 400K on most current 1M models", rolling out). Where the person's
+ * own history shows it doing so (an auto compaction, not written ahead and
+ * not while idle, near 400k on 2.1.334+, with no window set), the window in
+ * effect is that one: sessions on those models are measured against it, and
+ * what it saves is Claude Code's, not a lever of ours (ROADMAP K1).
  */
 import { join } from "node:path";
 import { listSessions, replyCounter, isClaudeSession } from "./session.js";
@@ -29,10 +37,13 @@ import { backupOnce } from "./install.js";
 import { ABSENT, readSettings, setJsonPath, withSettingsLock, writeAtomic } from "./settingsedit.js";
 import { compactWindowOverrides, effectiveCompactWindow, settingsSources } from "./effective.js";
 import { withInvocation } from "./invocation.js";
-import { idleCompactMinTokens, isIdleCompactNotice, REQUEST_ROWS } from "./coldresume.js";
+import { IDLE_COMPACT_AT, idleCompactMinTokens, isIdleCompactNotice, REQUEST_ROWS } from "./coldresume.js";
 import { rowsOf } from "./scan.js";
 import { claudeDir, tilde } from "./claudedir.js";
-import { sameModel } from "./appwindow.js";
+import { modelKey, readAppWindows, sameModel } from "./appwindow.js";
+import { compareVersions } from "./modelswitch.js";
+import { contextWindowFor } from "./tokens.js";
+import { modelName } from "./subagentmodel.js";
 /** Claude Code compacts at about this share of the window (970k of 1M, measured). */
 const TRIGGER_SHARE = 0.97;
 /** Context right after a compaction: system prompt, tools and the summary (median 75,447, measured). */
@@ -42,6 +53,22 @@ const SUMMARY_OUTPUT = 20_000;
 const TTL_MS = 3_600_000;
 export const MIN_WINDOW = 100_000;
 export const MAX_WINDOW = 1_000_000;
+/** The Claude Code version whose own "auto" window is near 400k on most current 1M models (CHANGELOG, 2026-12-01). */
+export const DEFAULT_WINDOW_SINCE = "2.1.334";
+/** That window. */
+export const CLAUDE_DEFAULT_WINDOW = 400_000;
+/**
+ * A mid-work auto compaction in this band, on a 1M model, is at a window near
+ * 400k, not 1M (the author's: 368k on 2.1.334; every earlier one ~965k).
+ */
+const NEAR_DEFAULT = [300_000, 450_000];
+/** Claude Code compacts this far under its window (965k of 1M, 368k of 400k, measured). */
+const COMPACT_BUFFER = 32_000;
+/**
+ * A compaction this long after the request before it may be Claude Code's
+ * idle compaction (it acts at 90% of a 1-hour cache), not one at the window.
+ */
+const IDLE_GAP_MS = IDLE_COMPACT_AT * TTL_MS;
 const UNPRICED = { inputPerM: 0, outputPerM: 0, cacheReadPerM: 0 };
 /**
  * `writeMult`: what this session pays to write a token to the cache,
@@ -54,7 +81,7 @@ const UNPRICED = { inputPerM: 0, outputPerM: 0, cacheReadPerM: 0 };
 function readRequests(path, runRows) {
     const reqs = [];
     const models = new Map();
-    let model, writes5m = 0, writes1h = 0, priced = false;
+    let model, writes5m = 0, writes1h = 0, priced = false, lastAt;
     const sighting = replyCounter(runRows);
     rowsOf(path, REQUEST_ROWS).forEach((e) => {
         if (!e || e.isSidechain)
@@ -63,7 +90,12 @@ function readRequests(path, runRows) {
             const copy = typeof e.uuid === "string" && !!runRows?.has(e.uuid);
             if (typeof e.uuid === "string")
                 runRows?.add(e.uuid);
-            reqs.push({ compact: true, copy });
+            // An auto compaction at the window: not precomputed (written ahead while away), and right after work.
+            const md = e.compactMetadata ?? {};
+            const at = Date.parse(e.timestamp);
+            const atWindow = !copy && md.trigger === "auto" && md.precomputed !== true && typeof md.preTokens === "number" && md.preTokens > 0
+                && model !== undefined && lastAt !== undefined && Number.isFinite(at) && at - lastAt < IDLE_GAP_MS;
+            reqs.push({ compact: true, copy, ...(atWindow ? { seen: { model: model, ...(typeof e.version === "string" ? { version: e.version } : {}), at, preTokens: md.preTokens } } : {}) });
             return;
         }
         // Claude Code's idle compaction marks its boundary with a notice row.
@@ -83,6 +115,7 @@ function readRequests(path, runRows) {
         const at = Date.parse(e.timestamp);
         if (!(prompt > 0) || !Number.isFinite(at))
             return;
+        lastAt = at;
         // Each request at its own model's price; "<synthetic>" rows carry no usage.
         model = realModel(e.message.model) ?? model;
         if (model && seen !== "copy")
@@ -95,7 +128,74 @@ function readRequests(path, runRows) {
         writes1h += w.oneHour;
         reqs.push({ at, prompt, ...(card ? { card } : {}), copy: seen === "copy", billedUsd: billedCost(model, u, at)?.promptUsd ?? 0 });
     });
-    return { reqs, writeMult: writeMultiplier(writes5m, writes1h), priced, models };
+    // An idle compaction (its notice follows the boundary) is not one at the window.
+    const seen = reqs.flatMap((r) => ("compact" in r && r.seen && !r.idle ? [r.seen] : []));
+    return { reqs, writeMult: writeMultiplier(writes5m, writes1h), priced, models, seen };
+}
+/** The auto compactions at the window in these transcripts since `since` (a fork's copy counted once). */
+export function windowsSeenIn(paths, since) {
+    const runRows = new Set();
+    const seen = [];
+    const used = new Set();
+    for (const p of paths) {
+        try {
+            const r = readRequests(p, runRows);
+            seen.push(...r.seen.filter((s) => s.at >= since));
+            for (const m of r.models.keys())
+                used.add(modelKey(m));
+        }
+        catch { /* unreadable: skipped */ }
+    }
+    return { seen, used: [...used] };
+}
+/** The window that compacts at `preTokens`, to the nearest 50k. */
+export function windowAt(preTokens) {
+    return Math.round((preTokens + COMPACT_BUFFER) / 50_000) * 50_000;
+}
+/** The window in effect per model and Claude Code version, from compactions at the window. */
+export function windowsInEffect(seen) {
+    const groups = new Map();
+    for (const s of seen) {
+        const key = `${modelKey(s.model)} ${s.version ?? ""}`;
+        groups.set(key, [...(groups.get(key) ?? []), s]);
+    }
+    return [...groups.values()].map((g) => {
+        const pre = g.map((s) => s.preTokens).sort((a, b) => a - b);
+        const median = pre[Math.floor((pre.length - 1) / 2)];
+        return { model: modelKey(g[0].model), ...(g[0].version ? { version: g[0].version } : {}), compactions: g.length, preTokens: median, window: windowAt(median) };
+    }).sort((a, b) => a.model.localeCompare(b.model) || compareVersions(a.version ?? "0", b.version ?? "0"));
+}
+const nearDefault = (pre) => pre >= NEAR_DEFAULT[0] && pre <= NEAR_DEFAULT[1];
+const onDefaultVersion = (v) => v !== undefined && compareVersions(v, DEFAULT_WINDOW_SINCE) >= 0;
+const isBig = (model) => (contextWindowFor(model) ?? 0) >= 900_000;
+/**
+ * Claude Code's own lower window, when this machine shows it: an auto
+ * compaction at the window near 400k on a 1M model on 2.1.334+, for a model
+ * no setting gives a window. Its models are those seen there, plus, once one
+ * is seen (the rollout reached this account), the ones Claude Code's own
+ * record lists at that window (`listed`, appwindow.ts), less any whose
+ * latest compaction on 2.1.334+ was still near the full window. Older
+ * versions, and compactions near 1M, change nothing.
+ */
+export function detectClaudeDefault(seen, opts = {}) {
+    const set = opts.windowSet ?? (() => false);
+    const recent = seen.filter((s) => onDefaultVersion(s.version) && isBig(s.model) && !set(s.model)).sort((a, b) => a.at - b.at);
+    // A model whose latest compaction on 2.1.334+ was not near 400k is not on the lower window (yet, or opted out).
+    const latest = new Map();
+    for (const s of recent)
+        latest.set(modelKey(s.model), s);
+    const off = new Set([...latest.entries()].filter(([, s]) => !nearDefault(s.preTokens)).map(([m]) => m));
+    const near = recent.filter((s) => nearDefault(s.preTokens) && !off.has(modelKey(s.model)));
+    if (!near.length)
+        return undefined;
+    const seenModels = [...new Set(near.map((s) => modelKey(s.model)))];
+    const listedOnly = [...new Set((opts.listed ?? [])
+            .filter((l) => l.window === CLAUDE_DEFAULT_WINDOW && isBig(l.model) && !set(l.model))
+            .map((l) => modelKey(l.model)))]
+        // Only the models the sessions ran on (`used`, when given): the rest of the list says nothing about them.
+        .filter((m) => !seenModels.includes(m) && !off.has(m) && (!opts.used || opts.used.includes(m))).sort();
+    const first = near[0];
+    return { window: CLAUDE_DEFAULT_WINDOW, firstAt: first.at, preTokens: first.preTokens, model: modelKey(first.model), version: first.version, models: [...seenModels, ...listedOnly], listedOnly };
 }
 /**
  * Replay one session twice: as it ran, and with compaction whenever the
@@ -180,9 +280,9 @@ function replay(reqs, window, since, reread = 0, writeMult = 1.25, idleMin = idl
 export function estimateCompactWindows(windows, days = 30, paths, rereadTokens = 0, onProgress, opts = {}) {
     const since = Date.now() - days * 86_400_000;
     const targets = paths ?? listSessions(10_000).filter((s) => isClaudeSession(s) && s.modifiedAt.getTime() >= since).map((s) => s.path);
-    const acc = windows.map((w) => ({ window: w, billed: 0, saved: 0, replayBase: 0, extra: 0 }));
-    let sessions = 0, actualCompactions = 0, idleCompactions = 0, left = 0;
-    const leftModels = new Set();
+    // Read first, replay after: where Claude Code compacted (every session's) decides the window in effect for each.
+    const parsedAll = [];
+    const seen = [];
     // Shared by every transcript of the run, so a fork's copy counts once.
     const runRows = new Set();
     for (const [i, p] of targets.entries()) {
@@ -194,6 +294,16 @@ export function estimateCompactWindows(windows, days = 30, paths, rereadTokens =
         catch {
             continue;
         }
+        parsedAll.push(parsed);
+        seen.push(...parsed.seen.filter((s) => s.at >= since));
+    }
+    const used = [...new Set(parsedAll.flatMap((x) => [...x.models.keys()].map(modelKey)))];
+    const found = detectClaudeDefault(seen, { windowSet: opts.windowSet, listed: opts.listed, used });
+    const acc = windows.map((w) => ({ window: w, billed: 0, saved: 0, replayBase: 0, extra: 0 }));
+    let sessions = 0, actualCompactions = 0, idleCompactions = 0, left = 0;
+    let cdSessions = 0, cdSaved = 0, cdCompactions = 0, billedAll = 0;
+    const leftModels = new Set();
+    for (const parsed of parsedAll) {
         // The same sessions `savings` counts: 10+ requests of its own in the
         // period. An unpriced session counts too, at $0, as it does there.
         const counted = parsed.reqs.filter((r) => !("compact" in r) && r.at >= since && !r.copy);
@@ -201,6 +311,7 @@ export function estimateCompactWindows(windows, days = 30, paths, rereadTokens =
             continue;
         sessions++;
         const billed = counted.reduce((n, r) => n + r.billedUsd, 0);
+        billedAll += billed;
         const asNow = replay(parsed.reqs, Number.MAX_SAFE_INTEGER, since, 0, parsed.writeMult);
         actualCompactions += asNow.actual;
         idleCompactions += asNow.idle;
@@ -217,12 +328,22 @@ export function estimateCompactWindows(windows, days = 30, paths, rereadTokens =
             }
             continue;
         }
+        // Mostly on a model Claude Code now compacts near 400k by itself: each window is measured against that one, not the full window.
+        const share = (r) => (r.base > 0 ? (r.base - r.sim) / r.base : 0);
+        let inEffect = 0;
+        if (found && main && found.models.includes(modelKey(main))) {
+            const d = replay(parsed.reqs, found.window, since, rereadTokens, parsed.writeMult);
+            inEffect = share(d);
+            cdSessions++;
+            cdSaved += inEffect * billed;
+            cdCompactions += d.extra;
+        }
         for (const a of acc) {
             const r = replay(parsed.reqs, a.window, since, rereadTokens, parsed.writeMult);
             // The replay's share saved, applied to what this session was billed.
-            const share = r.base > 0 ? (r.base - r.sim) / r.base : 0;
+            const s = share(r);
             a.billed += billed;
-            a.saved += share * billed;
+            a.saved += (s - inEffect) * billed;
             a.replayBase += r.base / 1e6;
             a.extra += r.extra;
         }
@@ -236,11 +357,14 @@ export function estimateCompactWindows(windows, days = 30, paths, rereadTokens =
         idleCompactions,
         rereadTokens,
         ...(left ? { leftAlone: { sessions: left, models: [...leftModels] } } : {}),
+        // Said only with Claude Code's own window, so a report without it reads as before.
+        ...(found ? { windowsSeen: windowsInEffect(seen), claudeDefault: { ...found, sessions: cdSessions, savedUsd: cdSaved, inEffectUsd: billedAll - cdSaved, compactions: cdCompactions } } : {}),
         estimates: acc.map((a) => ({
             window: a.window,
             baselineUsd: a.billed,
             replayBaselineUsd: a.replayBase,
-            withWindowUsd: a.billed - a.saved,
+            // Billed, less Claude Code's own window's saving where it is in effect, less this window's against it.
+            withWindowUsd: a.billed - cdSaved - a.saved,
             savedUsd: a.saved,
             savedPct: a.billed > 0 ? a.saved / a.billed : 0,
             compactions: a.extra,
@@ -263,6 +387,35 @@ export function settingsPath(home) {
 export function currentCompactWindow(home, env = process.env, cwd = process.cwd()) {
     const v = effectiveCompactWindow(settingsSources({ home, cwd, env }), env).value;
     return typeof v === "number" && Number.isFinite(v) ? v : undefined;
+}
+/**
+ * Where `autoCompactWindow: "auto"` is the setting in effect (Claude Code's
+ * own default, which 2.1.334 lowers near 400k on most 1M models), else
+ * undefined.
+ */
+export function compactWindowAuto(home, env = process.env, cwd = process.cwd()) {
+    const e = effectiveCompactWindow(settingsSources({ home, cwd, env }), env);
+    return typeof e.value === "string" && e.value.trim().toLowerCase() === "auto" ? e.where : undefined;
+}
+/**
+ * What the replay needs to tell Claude Code's own window: which models a
+ * setting gives a window (a number, per model or for all; "auto" is Claude
+ * Code's default, not a window), and the windows Claude Code's own record
+ * lists. Read-only.
+ */
+export function claudeDefaultInputs(opts = {}) {
+    const env = opts.env ?? process.env;
+    const sources = settingsSources({ home: opts.home, cwd: opts.cwd ?? process.cwd(), env });
+    const windowSet = (model) => {
+        const v = effectiveCompactWindow(sources, env, modelKey(model)).value;
+        return typeof v === "number" || (typeof v === "string" && Number(v) > 0);
+    };
+    let listed = [];
+    try {
+        listed = readAppWindows({ home: opts.home, cwd: opts.cwd, env }).listed ?? [];
+    }
+    catch { /* nothing listed */ }
+    return { windowSet, listed };
 }
 /** What keeps a user-level autoCompactWindow from taking effect: environment, project or managed settings, per-model windows. */
 export function compactWindowBlockers(home, env = process.env, cwd = process.cwd()) {
@@ -299,19 +452,59 @@ export function parseWindow(raw) {
     const n = Number(m[1]) * (m[2].toLowerCase() === "m" ? 1e6 : m[2].toLowerCase() === "k" ? 1e3 : 1);
     return Math.round(n);
 }
-const usd = (n) => (Math.abs(n) >= 100 ? `$${Math.round(n).toLocaleString("en-US")}` : `$${n.toFixed(2)}`);
+// A window that costs more reads "-$296", not "$-296".
+const usd = (n) => `${n < 0 && (Math.abs(n) >= 100 ? Math.round(n) !== 0 : Number(n.toFixed(2)) !== 0) ? "-" : ""}${Math.abs(n) >= 100 ? `$${Math.round(Math.abs(n)).toLocaleString("en-US")}` : `$${Math.abs(n).toFixed(2)}`}`;
 const k = (n) => `${Math.round(n / 1000)}k`;
-export function renderCompactWindows(r, current, limitLines, appLines = [], serverSet = false) {
+const day = (ms) => new Date(ms).toISOString().slice(0, 10);
+/** "Opus 5.5, Fable 5.2 and Sonnet 5.5". */
+const names = (models) => models.map((m) => modelName(m)).join(", ").replace(/, ([^,]+)$/, " and $1");
+/**
+ * What Claude Code does now, in one plain sentence: "Claude Code compacts
+ * near 400k by itself now: it compacted at 368k on Opus 5.5 on 2026-12-02
+ * (Claude Code 2.1.334, no window set)", and the models only its own record
+ * lists. `auto`: where "auto" is set, else none is.
+ */
+export function claudeDefaultText(cd, auto) {
+    const set = auto ? `"auto" in ${auto}` : "no window set";
+    const listed = cd.listedOnly.length ? `; Claude Code's own settings list the same ${k(cd.window)} for ${names(cd.listedOnly)}` : "";
+    return `Claude Code compacts near ${k(cd.window)} by itself now: it compacted at ${k(cd.preTokens)} on ${modelName(cd.model)} on ${day(cd.firstAt)} (Claude Code ${cd.version}, ${set})${listed}`;
+}
+/** "Opus 5.5 near 1M on 2.1.331 (4), near 400k on 2.1.334 (1)": where Claude Code compacted mid-work, per model and version. */
+export function windowsSeenText(seen) {
+    const byModel = new Map();
+    for (const w of seen)
+        byModel.set(w.model, [...(byModel.get(w.model) ?? []), w]);
+    const win = (n) => (n >= 999_500 ? `${Number((n / 1e6).toFixed(1))}M` : k(n));
+    return [...byModel.entries()].map(([m, ws]) => `${modelName(m)} ${ws.map((w) => `near ${win(w.window)} on ${w.version ?? "an unknown version"} (${w.compactions})`).join(", ")}`).join("; ");
+}
+/**
+ * `auto`: where `autoCompactWindow: "auto"` is set (Claude Code's own
+ * default), when it is.
+ */
+export function renderCompactWindows(r, current, limitLines, appLines = [], serverSet = false, auto) {
     const lines = [];
     lines.push("Auto-compact window: compact earlier, automatically (Claude Code's own setting)");
     // Counted and said exactly as `savings` says it, so the two screens agree.
     lines.push(`Last ${r.days} days, ${sessionsLabel(r.sessions, r.transcripts ?? r.sessions)}, ${priceBasis()}`);
     lines.push("─".repeat(66));
+    const cd = current ? undefined : r.claudeDefault;
     // `serverSet`: Anthropic's server sets a window for some model (appwindow.ts), which Claude Code uses where no setting does.
-    const unset = serverSet
-        ? "not set in your settings: Claude Code compacts at the window Anthropic's server sets (below), else near the model's full window"
-        : "not set: Claude Code compacts near the model's full window";
-    lines.push(`Now: ${current ? `${k(current)} (set in ${tilde(settingsPath())})` : unset}`);
+    const unset = auto
+        ? `"auto" in ${auto}: Claude Code's own default (near the model's full window before Claude Code ${DEFAULT_WINDOW_SINCE}; near 400k on most 1M models from it)`
+        : serverSet
+            ? "not set in your settings: Claude Code compacts at the window Anthropic's server sets (below), else near the model's full window"
+            : "not set: Claude Code compacts near the model's full window";
+    if (current)
+        lines.push(`Now: ${k(current)} (set in ${tilde(settingsPath())})`);
+    else if (cd) {
+        // Claude Code's own lower window, seen on this machine (ROADMAP K1).
+        lines.push(`Now: ${auto ? `"auto" in ${auto}` : "not set"}: Claude Code's own default, near ${k(cd.window)} for ${names(cd.models)}.`);
+        lines.push(...wrapText(`${claudeDefaultText(cd, auto)}.`));
+        if (r.windowsSeen?.length)
+            lines.push(...wrapText(`Where it compacted mid-work: ${windowsSeenText(r.windowsSeen)}.`));
+    }
+    else
+        lines.push(`Now: ${unset}`);
     // What the Desktop app asked, and what the server sets: only when something is on file.
     lines.push(...appLines);
     if (r.sessions === 0) {
@@ -321,7 +514,7 @@ export function renderCompactWindows(r, current, limitLines, appLines = [], serv
     lines.push("");
     lines.push("  window   input cost   saved            compactions");
     for (const e of r.estimates) {
-        const mark = current === e.window ? "  ← current" : "";
+        const mark = current === e.window ? "  ← current" : cd && e.window === cd.window ? "  ← Claude Code's default" : "";
         lines.push(`  ${k(e.window).padStart(6)}   ${usd(e.withWindowUsd).padStart(10)}   ${(usd(e.savedUsd) + ` (${Math.round(e.savedPct * 100)}%)`).padEnd(16)} ${String(e.compactions).padStart(4)} (${((e.compactions / r.days) * 7).toFixed(1)}/week)${mark}`);
     }
     lines.push(`  as now   ${usd(r.estimates[0]?.baselineUsd ?? 0).padStart(10)}                    ${String(r.actualCompactions).padStart(4)} (${((r.actualCompactions / r.days) * 7).toFixed(1)}/week${r.idleCompactions ? `; ${r.idleCompactions} while idle` : ""})`);
@@ -332,13 +525,38 @@ export function renderCompactWindows(r, current, limitLines, appLines = [], serv
     }
     lines.push("");
     lines.push("\"as now\" is what you were billed (transcript usage at list price, as in");
-    lines.push("`context-doctor savings`); each window saves the replay's share of it.");
+    if (cd) {
+        const pct = r.estimates[0]?.baselineUsd ? ` (${Math.round((cd.savedUsd / r.estimates[0].baselineUsd) * 100)}%)` : "";
+        lines.push("`context-doctor savings`). Each window's saving is against the window in");
+        lines.push(...wrapText(`effect: on ${cd.sessions === 1 ? "the session" : `the ${cd.sessions} sessions`} mostly on ${names(cd.models)}, Claude Code's own ${k(cd.window)}, which would have saved ${usd(cd.savedUsd)}${pct} of them by itself (Claude Code's saving, not one to set). Elsewhere, against the full window.`));
+    }
+    else {
+        lines.push("`context-doctor savings`); each window saves the replay's share of it.");
+    }
     if (r.rereadTokens) {
         lines.push(`Each simulated compaction also pays for ~${Math.round(r.rereadTokens / 100) / 10}k tokens of files read again afterwards`);
         lines.push("(measured on your compactions: context-doctor compactions).");
     }
     lines.push("Each compaction replaces the session's history with a summary, so a smaller");
-    lines.push("window trades detail for cost. Set one with:  context-doctor compact-window 400k");
+    lines.push(cd
+        ? "window trades detail for cost. Set one with:  context-doctor compact-window 300k"
+        : "window trades detail for cost. Set one with:  context-doctor compact-window 400k");
     lines.push("Undo with:  context-doctor compact-window off");
     return withInvocation(lines.join("\n"));
+}
+/** Plain text in lines of at most 76 characters, at word boundaries. */
+function wrapText(text, width = 76) {
+    const out = [];
+    let line = "";
+    for (const w of text.split(" ")) {
+        if (line && line.length + 1 + w.length > width) {
+            out.push(line);
+            line = w;
+        }
+        else
+            line = line ? `${line} ${w}` : w;
+    }
+    if (line)
+        out.push(line);
+    return out;
 }

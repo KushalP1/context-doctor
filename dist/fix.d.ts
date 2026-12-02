@@ -122,6 +122,18 @@ export interface FixInputs {
             answered: string[];
             leftSessions: number;
         };
+        /**
+         * Claude Code's own lower window, seen on this machine with no window set
+         * (compactwindow.ts `claudeDefault`): `text` says so in one sentence,
+         * `savedUsd` is what it would have saved over the period (Claude Code's
+         * saving, never counted as a lever). `savedUsd` above is then only the
+         * sessions on other models, measured against the window in effect.
+         */
+        claudeDefault?: {
+            window: number;
+            text: string;
+            savedUsd: number;
+        };
     };
     ttl?: CacheTtlReport;
     currentTtl?: CurrentTtl;

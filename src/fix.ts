@@ -129,6 +129,14 @@ export interface FixInputs {
      * what to say under the lever, the models answered (by name), and the sessions on them left as they ran.
      */
     app?: { lines: string[]; answered: string[]; leftSessions: number };
+    /**
+     * Claude Code's own lower window, seen on this machine with no window set
+     * (compactwindow.ts `claudeDefault`): `text` says so in one sentence,
+     * `savedUsd` is what it would have saved over the period (Claude Code's
+     * saving, never counted as a lever). `savedUsd` above is then only the
+     * sessions on other models, measured against the window in effect.
+     */
+    claudeDefault?: { window: number; text: string; savedUsd: number };
   };
   ttl?: CacheTtlReport;
   currentTtl?: CurrentTtl;
@@ -370,7 +378,20 @@ export function planFixes(i: FixInputs): Fix[] {
   const cw = i.compactWindow;
   if (cw) {
     const applied = cw.current !== undefined;
-    if (applied || cw.savedUsd >= MIN_USD) {
+    // Claude Code compacts near 400k by itself now (2.1.334+, ROADMAP K1): its saving, said as already applied, never ranked.
+    const cd = applied ? undefined : cw.claudeDefault;
+    const byClaude = cd ? `${cd.text}. On your last ${i.days} days that is about ${money(cd.savedUsd)}: Claude Code's saving, not context-doctor's, so not counted here` : undefined;
+    if (cd && cw.savedUsd < MIN_USD) {
+      fixes.push({
+        id: "compact-window",
+        title: `Compact earlier: auto-compact window ${k(cd.window)}`,
+        basis: "Claude Code's own default",
+        quality: "each compaction replaces the history with a summary (the compaction hook tells it what to keep)",
+        change: "",
+        state: "applied",
+        note: byClaude,
+      });
+    } else if (applied || cw.savedUsd >= MIN_USD) {
       fixes.push({
         id: "compact-window",
         title: `Compact earlier: auto-compact window ${k(applied ? cw.current! : cw.window)}`,
@@ -384,6 +405,8 @@ export function planFixes(i: FixInputs): Fix[] {
         value: cw.window,
         ...(cw.app && !applied ? { detail: [...cw.app.lines, ...(cw.app.answered.length ? [`Applying writes one window for every model; whether it or the app's choice wins for ${cw.app.answered.join(", ")} is not recorded here.`] : [])] } : {}),
       });
+      // The rest of the sessions, on models Claude Code does not lower yet: its own part said beside it.
+      if (byClaude) { const f = fixes[fixes.length - 1]; f.detail = [...(f.detail ?? []), `${byClaude}. The figure above is only the sessions on other models.`]; }
     } else if (cw.app && cw.app.leftSessions > 0) {
       // Under a dollar once the sessions on the app's answered models are left alone: say why, offer nothing.
       fixes.push({ id: "compact-window", title: "Compact earlier", basis: "", quality: "", change: "", state: "not-here", note: `you answered the Desktop app's own window offer for ${cw.app.answered.join(", ")}, so ${cw.app.leftSessions === 1 ? "its session is" : `its ${cw.app.leftSessions} sessions are`} left alone; the rest would save under $1` });

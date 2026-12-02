@@ -56,6 +56,19 @@ export declare function idleCompactionCheck(days?: number, now?: number, opts?: 
 }): Check | undefined;
 export declare function unpricedModelsCheck(days?: number, now?: number, home?: string): Check | undefined;
 /**
+ * Claude Code's own auto-compact window (ROADMAP K1): from 2.1.334 it
+ * compacts near 400k on most 1M models by itself. Said once this machine
+ * shows it (an auto compaction near 400k, not written ahead and not while
+ * idle, with no window set), or when `autoCompactWindow` is "auto". A fact,
+ * not a fault; undefined when a window is set or nothing shows it.
+ */
+export declare function autoCompactWindowCheck(days?: number, now?: number, opts?: {
+    home?: string;
+    cwd?: string;
+    env?: NodeJS.ProcessEnv;
+    paths?: string[];
+}): Check | undefined;
+/**
  * The Desktop app's answer to its own auto-compact offer (appwindow.ts),
  * only when one is on file: what it offered and what you chose. A fact, not
  * a fault.

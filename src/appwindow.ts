@@ -26,6 +26,15 @@
  *    the Anthropic API only). Claude Code uses one for its model when no
  *    environment variable or settings file sets a window (its "server"
  *    source), so this one is a window in effect.
+ *
+ * And from the 2.1.334 binary (ROADMAP "Research 2026-12-02", K1): its own
+ * "auto" window comes, per model, from a rollout setting Claude Code caches
+ * in `~/.claude.json` (`cachedGrowthBookFeatures.tengu_glimmering_blanket
+ * .windows`, e.g. `{ "claude-opus-5-5": 400000, ... }`; the notice it shows
+ * reads "Auto will now compact near {size} tokens instead of 1M"). The name
+ * is Claude Code's internal one and may change, so it is read as `listed`:
+ * which models the lower window is for, never as proof it is in effect.
+ * compactwindow.ts counts it only once a compaction near it is seen.
  */
 
 import { readFileSync } from "node:fs";
@@ -54,7 +63,12 @@ export interface AppWindows {
   served: Array<{ model: string; window: number }>;
   /** A settings file with autoCompactRaisedForLoad: true. */
   raisedForLoad?: string;
+  /** The per-model "auto" windows Claude Code's own cached rollout setting lists (2.1.334+), when any. */
+  listed?: Array<{ model: string; window: number }>;
 }
+
+/** Claude Code 2.1.334's cached rollout setting for its lower "auto" window (its internal name). */
+const LOWER_AUTO_FLAG = "tengu_glimmering_blanket";
 
 const CHOICES = new Set<string>(["accept", "keep", "undo"]);
 
@@ -94,6 +108,14 @@ export function readAppWindows(opts: { home?: string; cwd?: string; env?: NodeJS
     const cache = j.autoCompactWindowsCache;
     if (cache && typeof cache === "object" && !Array.isArray(cache)) {
       for (const [model, w] of Object.entries(cache)) if (typeof w === "number" && Number.isInteger(w) && w > 0) out.served.push({ model, window: w });
+    }
+    // Claude Code's own lower "auto" window per model, as its cached rollout setting lists it.
+    const flag = [j.cachedGrowthBookFeatures, j.cachedFeatureFlags].map((c) => (c && typeof c === "object" ? c[LOWER_AUTO_FLAG] : undefined)).find((f) => f && typeof f === "object");
+    const windows = flag?.windows;
+    if (windows && typeof windows === "object" && !Array.isArray(windows)) {
+      const listed: Array<{ model: string; window: number }> = [];
+      for (const [model, w] of Object.entries(windows)) if (/^claude-/.test(model) && typeof w === "number" && Number.isInteger(w) && w > 0) listed.push({ model, window: w });
+      out.listed = listed.sort((a, b) => a.model.localeCompare(b.model));
     }
   }
   for (const s of settingsSources({ home: opts.home, cwd: opts.cwd, env })) {

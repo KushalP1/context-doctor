@@ -36,7 +36,7 @@ import { coldReturns } from "./coldreturns.js";
 import { replaySubagentModels, shares, SUBAGENT_MODEL_ENV, SUBAGENT_MODEL_FORCE_ENV, SUBAGENT_ROWS } from "./subagentmodel.js";
 import { BASH_OUTPUT_ENV, BASH_OUTPUT_KEY, replayToolOutput, TOOL_OUTPUT_ROWS } from "./tooloutput.js";
 import { CODEX_COMPACT_ROWS, codexRollouts, currentCodexCompact, replayCodexCompact } from "./codexcompact.js";
-import { currentCompactWindow, estimateCompactWindows, MAX_WINDOW, MIN_WINDOW, parseWindow, renderCompactWindows, setCompactWindow, settingsPath } from "./compactwindow.js";
+import { claudeDefaultInputs, claudeDefaultText, compactWindowAuto, currentCompactWindow, estimateCompactWindows, MAX_WINDOW, MIN_WINDOW, parseWindow, renderCompactWindows, setCompactWindow, settingsPath } from "./compactwindow.js";
 import { appWindowLines, readAppWindows } from "./appwindow.js";
 import { modelName } from "./subagentmodel.js";
 import { tilde } from "./claudedir.js";
@@ -411,6 +411,11 @@ Start here
 
 All commands: context-doctor --help
 Guide: https://github.com/KushalP1/context-doctor#readme`;
+/** Claude Code's own lower window as `fix` and `savings` say it (K1), when the replay found it. */
+function claudeDefaultOf(r, auto) {
+    const cd = r.claudeDefault;
+    return cd ? { claudeDefault: { window: cd.window, text: claudeDefaultText(cd, auto), savedUsd: cd.savedUsd } } : {};
+}
 /** Claude Code transcripts written in the last `days`: the ones the replays read. */
 function claudeTranscripts(days) {
     const since = Date.now() - days * 86_400_000;
@@ -448,12 +453,13 @@ async function measureFixInputs(days) {
         const windowing = progressLine("Replaying an earlier auto-compact window");
         // The Desktop app's own window offer, answered: that model's sessions are left as they ran.
         const app = readAppWindows({ cwd });
-        const cw = estimateCompactWindows([400_000], days, undefined, reread, windowing.tick, { leaveModels: app.answers.map((a) => a.model) });
+        // Claude Code's own lower window (2.1.334+), where this machine shows it: those sessions are measured against it (K1).
+        const cw = estimateCompactWindows([400_000], days, undefined, reread, windowing.tick, { leaveModels: app.answers.map((a) => a.model), ...claudeDefaultInputs({ cwd }) });
         windowing.clear();
         const est = cw.estimates[0];
         const appLines = appWindowLines(app, cw.leftAlone?.sessions ?? 0);
         if (cw.sessions > 0 && est)
-            compactWindow = { window: est.window, savedUsd: est.savedUsd, savedShare: est.savedPct, compactionsPerWeek: (est.compactions / cw.days) * 7, nowPerWeek: (cw.actualCompactions / cw.days) * 7, ...(appLines.length ? { app: { lines: appLines, answered: app.answers.map((a) => modelName(a.model)), leftSessions: cw.leftAlone?.sessions ?? 0 } } : {}) };
+            compactWindow = { window: est.window, savedUsd: est.savedUsd, savedShare: est.savedPct, compactionsPerWeek: (est.compactions / cw.days) * 7, nowPerWeek: (cw.actualCompactions / cw.days) * 7, ...(appLines.length ? { app: { lines: appLines, answered: app.answers.map((a) => modelName(a.model)), leftSessions: cw.leftAlone?.sessions ?? 0 } } : {}), ...claudeDefaultOf(cw, compactWindowAuto(undefined, process.env, cwd)) };
     }
     const ttling = progressLine("Replaying both cache lifetimes");
     const ttl = estimateCacheTtl(days, { onProgress: ttling.tick });
@@ -1228,12 +1234,15 @@ async function main() {
         const reread = compactionQuality(60, undefined, measuring.tick).extraRereadTokensPerCompaction;
         measuring.clear();
         const windowing = progressLine("Replaying an earlier auto-compact window");
-        const cwReport = estimateCompactWindows([setWindow ?? 400_000], args.days ?? 30, undefined, reread, windowing.tick, { leaveModels: readAppWindows().answers.map((a) => a.model) });
+        // With no window set, Claude Code's own lower one (2.1.334+) where this machine shows it (K1).
+        const cwReport = estimateCompactWindows([setWindow ?? 400_000], args.days ?? 30, undefined, reread, windowing.tick, { leaveModels: readAppWindows().answers.map((a) => a.model), ...(setWindow === undefined ? claudeDefaultInputs() : {}) });
         windowing.clear();
         const est = cwReport.estimates[0];
         const cwLine = cwReport.sessions > 0 && est
-            ? { window: est.window, savedUsd: est.savedUsd, compactionsPerWeek: (est.compactions / cwReport.days) * 7, nowPerWeek: (cwReport.actualCompactions / cwReport.days) * 7, isCurrent: setWindow !== undefined }
+            ? { window: est.window, savedUsd: est.savedUsd, compactionsPerWeek: (est.compactions / cwReport.days) * 7, nowPerWeek: (cwReport.actualCompactions / cwReport.days) * 7, isCurrent: setWindow !== undefined, ...(setWindow === undefined ? claudeDefaultOf(cwReport, compactWindowAuto()) : {}) }
             : undefined;
+        // Claude Code's own window is not a lever of ours: no figure for it in the limit's unit either.
+        const cwRanked = cwLine && !(cwLine.claudeDefault && cwLine.savedUsd < 1);
         const checking = progressLine("Checking for cache misses");
         const misses = cacheMisses(args.days ?? 30, undefined, checking.tick);
         checking.clear();
@@ -1246,7 +1255,7 @@ async function main() {
         const limitLines = limitSavingsLines(limitFit, [
             ["1. Compact when you come back", Math.max(0, report.coldResumeNetUsd)],
             ["2. Autopilot", report.reachableUsd],
-            ...(cwLine ? [["3. Compact earlier", Math.max(0, cwLine.savedUsd)]] : []),
+            ...(cwLine && cwRanked ? [["3. Compact earlier", Math.max(0, cwLine.savedUsd)]] : []),
         ], report.days);
         if (args.json) {
             const { largest: _largest, ...missSummary } = misses;
@@ -1289,7 +1298,7 @@ async function main() {
                 return;
             }
             console.log(r.changed
-                ? `✓ autoCompactWindow removed from ${tilde(settingsPath())}: Claude Code compacts near the model's full window again (new sessions).`
+                ? `✓ autoCompactWindow removed from ${tilde(settingsPath())}: Claude Code uses its own default again in new sessions (near the model's full window; near 400k on most 1M models from Claude Code 2.1.334).`
                 : "No auto-compact window was set. Nothing changed.");
             return;
         }
@@ -1346,7 +1355,8 @@ async function main() {
         measuring.clear();
         const replaying = progressLine("Replaying your sessions at each window");
         const app = readAppWindows();
-        const cw = estimateCompactWindows(windows.sort((a, b) => a - b), args.days ?? 30, undefined, reread, replaying.tick, { leaveModels: app.answers.map((a) => a.model) });
+        // Sessions on a model Claude Code now compacts near 400k by itself are replayed against that window, not 1M (K1).
+        const cw = estimateCompactWindows(windows.sort((a, b) => a - b), args.days ?? 30, undefined, reread, replaying.tick, { leaveModels: app.answers.map((a) => a.model), ...(current === undefined ? claudeDefaultInputs() : {}) });
         replaying.clear();
         const appLines = appWindowLines(app, cw.leftAlone?.sessions ?? 0);
         if (args.json) {
@@ -1355,7 +1365,7 @@ async function main() {
             return;
         }
         const limitFit = claudeLimitFit(limitsReport(cw.days, { claudeOnly: true }));
-        console.log(renderCompactWindows(cw, current, (estimates) => limitSavingsLines(limitFit, estimates.map((e) => [`${Math.round(e.window / 1000)}k window`, Math.max(0, e.savedUsd)]), cw.days), appLines, app.served.length > 0));
+        console.log(renderCompactWindows(cw, current, (estimates) => limitSavingsLines(limitFit, estimates.map((e) => [`${Math.round(e.window / 1000)}k window`, Math.max(0, e.savedUsd)]), cw.days), appLines, app.served.length > 0, compactWindowAuto()));
         return;
     }
     if (args.command === "autopilot") {

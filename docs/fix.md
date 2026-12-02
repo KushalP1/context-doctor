@@ -50,7 +50,7 @@ Every replay prices a request as `spend` does ([what is billed](spend.md)): its 
 
 | Fix | Writes | Quality |
 |---|---|---|
-| `compact-window`: compact earlier (400k unless you set one) | `autoCompactWindow` in `~/.claude/settings.json` | each compaction keeps a summary, not the full history: detail for money |
+| `compact-window`: compact earlier (400k unless you set one; shown as already applied where Claude Code 2.1.334+ compacts near 400k by itself, [below](#claude-codes-own-400k-window-21334)) | `autoCompactWindow` in `~/.claude/settings.json` | each compaction keeps a summary, not the full history: detail for money |
 | `cache-ttl` / `cache-ttl-subagents`: the cache lifetime that was cheaper on your pauses | `promptCacheTtl` / `subagentPromptCacheTtl` | none: the same content is sent |
 | `autopilot`: clear read tool output when the cache is cold (terminal and IDE sessions only) | the autopilot service and `env.ANTHROPIC_BASE_URL` | clears only what the model has read, never on a warm cache; `recall` finds it |
 | `tool-search`: MCP tool search back on, when `ENABLE_TOOL_SEARCH` switches it off and MCP servers are configured | `env.ENABLE_TOOL_SEARCH = "auto"` | none expected: Anthropic measured better tool choice with search on ([advanced tool use](https://www.anthropic.com/engineering/advanced-tool-use)) |
@@ -99,6 +99,22 @@ The Desktop app's Code tab is testing an offer of a lower auto-compact window of
 Also read: `autoCompactWindowsCache` in `~/.claude.json`, the per-model windows Anthropic's server sends with the account (Anthropic API only), which Claude Code uses for that model when no environment variable or settings file sets a window ("Anthropic's server sets an auto-compact window on your account: 600k for Opus 5.5"); and `autoCompactRaisedForLoad` in a settings file, named as doing nothing there, since Claude Code reads it from the app's own settings only. An `autoCompactOfferAnswer` found in a settings file counts as an answer too.
 
 With none of these on file (the author's machine), `compact-window` and `fix` print exactly what they printed before (the golden files in `src/test/golden`). Not verified against a live answer: no machine here has one, so the fixtures are built from the binary's shapes.
+
+## Claude Code's own 400k window (2.1.334+)
+
+Claude Code 2.1.334 (2026-12-01) "changed auto-compact's per-model auto setting to near 400K on most current 1M models", rolling out. With no window set, Claude Code itself now does what the `compact-window` lever offered, so counting that saving as context-doctor's would be wrong.
+
+**The window in effect, read from your sessions.** Each compaction row in a transcript records its trigger, the context it read (`preTokens`) and the Claude Code version. A compaction counts as one at the window when it is automatic, not written ahead while you were away (`precomputed: true`: those come at 200k-650k in about 50 ms, a different path), not Claude Code's idle compaction (its "Compacted while idle" notice), and came within 54 minutes of the request before it (no idle gap). The window is that context plus Claude Code's ~32k margin, to the nearest 50k: 965k reads as 1M, 368k as 400k. On the author's machine every such compaction was about 965k until Dec 2 04:15 UTC, when Opus 5.5 compacted at 368k on 2.1.334 with no window set.
+
+**When it counts as Claude Code's.** A compaction of that kind near 400k (300k-450k) on a 1M model on Claude Code 2.1.334 or later, for a model no setting gives a number (`autoCompactWindow`, a per-model `modelSettings.<model>.autoCompactWindow`, or `CLAUDE_CODE_AUTO_COMPACT_WINDOW`; `"auto"` is Claude Code's default, not a number). A model whose latest compaction on 2.1.334+ was still near 1M is left out. Once one model shows it, the other models the sessions ran on that Claude Code's own cached rollout setting lists at 400k (`~/.claude.json`, read only; an internal name that may change) count too, and are named as listed rather than seen. Older versions at ~1M change nothing: the reports read as before.
+
+**What changes.**
+- `fix`: the lever leaves the ranking for "Already applied": "Compact earlier: Claude Code compacts near 400k by itself now: it compacted at 368k on Opus 5.5 on 2026-12-02 (Claude Code 2.1.334, no window set) … On your last 30 days that is about $774: Claude Code's saving, not context-doctor's, so not counted here". If sessions on other models would still save $1 or more, the lever stays for those alone and says so.
+- `savings`: "3. Compact earlier (400k window) applied by Claude Code", with the same sentence and no dollar figure in the ranking or in the weekly-limit lines.
+- `compact-window`: "Now: not set: Claude Code's own default, near 400k for …", where it compacted per model and version, and each size measured against the window in effect: 400k saves $0.00 there, 200k and 300k what they save beyond it, larger windows what they would cost more. `--json` adds `claudeDefault` and `windowsSeen`.
+- `doctor`: one line, "Auto-compact window: Claude Code compacts near 400k by itself now: … Nothing to set" (or `"auto" in <file>: Claude Code's own default`), nothing when a window is set or nothing shows it.
+
+**On the author's machine** (30 days, read-only, 2026-12-02): before, `fix` ranked "1. Compact earlier: auto-compact window 400k $774 (31%)" and `savings` "3. Compact earlier (400k window) $774 (31%)"; after, both show it as applied by Claude Code, and `fix`'s first lever is the subagents' model ($640). `compact-window`: 200k saves $208 (8%) and 300k $129 (5%) beyond Claude Code's 400k; 600k would cost $296 more.
 
 ## The subagents' model: `subagent-model`
 

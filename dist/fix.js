@@ -192,7 +192,21 @@ export function planFixes(i) {
     const cw = i.compactWindow;
     if (cw) {
         const applied = cw.current !== undefined;
-        if (applied || cw.savedUsd >= MIN_USD) {
+        // Claude Code compacts near 400k by itself now (2.1.334+, ROADMAP K1): its saving, said as already applied, never ranked.
+        const cd = applied ? undefined : cw.claudeDefault;
+        const byClaude = cd ? `${cd.text}. On your last ${i.days} days that is about ${money(cd.savedUsd)}: Claude Code's saving, not context-doctor's, so not counted here` : undefined;
+        if (cd && cw.savedUsd < MIN_USD) {
+            fixes.push({
+                id: "compact-window",
+                title: `Compact earlier: auto-compact window ${k(cd.window)}`,
+                basis: "Claude Code's own default",
+                quality: "each compaction replaces the history with a summary (the compaction hook tells it what to keep)",
+                change: "",
+                state: "applied",
+                note: byClaude,
+            });
+        }
+        else if (applied || cw.savedUsd >= MIN_USD) {
             fixes.push({
                 id: "compact-window",
                 title: `Compact earlier: auto-compact window ${k(applied ? cw.current : cw.window)}`,
@@ -206,6 +220,11 @@ export function planFixes(i) {
                 value: cw.window,
                 ...(cw.app && !applied ? { detail: [...cw.app.lines, ...(cw.app.answered.length ? [`Applying writes one window for every model; whether it or the app's choice wins for ${cw.app.answered.join(", ")} is not recorded here.`] : [])] } : {}),
             });
+            // The rest of the sessions, on models Claude Code does not lower yet: its own part said beside it.
+            if (byClaude) {
+                const f = fixes[fixes.length - 1];
+                f.detail = [...(f.detail ?? []), `${byClaude}. The figure above is only the sessions on other models.`];
+            }
         }
         else if (cw.app && cw.app.leftSessions > 0) {
             // Under a dollar once the sessions on the app's answered models are left alone: say why, offer nothing.

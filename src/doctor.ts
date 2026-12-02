@@ -31,6 +31,7 @@ import { describeCosts, subagentCostsPath, type SubagentCosts } from "./fanout.j
 import { claudeCodePresent, claudeDir, claudeJsonPath, readExtraUsage } from "./claudedir.js";
 import { extraUsageText } from "./credits.js";
 import { appAnswerText, readAppWindows } from "./appwindow.js";
+import { claudeDefaultInputs, claudeDefaultText, compactWindowAuto, currentCompactWindow, detectClaudeDefault, windowsSeenIn } from "./compactwindow.js";
 import { codexDir } from "./codexdir.js";
 import { periodSpend, readBudget } from "./budget.js";
 import { sessionPriceThresholds } from "./sessionprice.js";
@@ -450,6 +451,26 @@ export function unpricedModelsCheck(days = 30, now = Date.now(), home = homedir(
 }
 
 /**
+ * Claude Code's own auto-compact window (ROADMAP K1): from 2.1.334 it
+ * compacts near 400k on most 1M models by itself. Said once this machine
+ * shows it (an auto compaction near 400k, not written ahead and not while
+ * idle, with no window set), or when `autoCompactWindow` is "auto". A fact,
+ * not a fault; undefined when a window is set or nothing shows it.
+ */
+export function autoCompactWindowCheck(days = 30, now = Date.now(), opts: { home?: string; cwd?: string; env?: NodeJS.ProcessEnv; paths?: string[] } = {}): Check | undefined {
+  const env = opts.env ?? process.env;
+  const cwd = opts.cwd ?? process.cwd();
+  if (currentCompactWindow(opts.home, env, cwd) !== undefined) return undefined;
+  const auto = compactWindowAuto(opts.home, env, cwd);
+  const since = now - days * 86_400_000;
+  const paths = opts.paths ?? [...new Set(claudeUsageFiles(since).filter((f) => !f.subagent).map((f) => f.top))];
+  const { seen, used } = windowsSeenIn(paths, since);
+  const cd = detectClaudeDefault(seen, { ...claudeDefaultInputs({ home: opts.home, cwd, env }), used });
+  if (cd) return { label: "Auto-compact window", status: "ok", detail: `${claudeDefaultText(cd, auto)}. Nothing to set` };
+  return auto ? { label: "Auto-compact window", status: "ok", detail: `"auto" in ${auto}: Claude Code's own default` } : undefined;
+}
+
+/**
  * The Desktop app's answer to its own auto-compact offer (appwindow.ts),
  * only when one is on file: what it offered and what you chose. A fact, not
  * a fault.
@@ -743,6 +764,13 @@ export async function runDoctor(): Promise<void> {
   // What the Desktop app offered for auto-compact and what you answered, only when an answer is on file.
   const aw = appWindowCheck();
   if (aw) checks.push(aw);
+  // Claude Code's own auto-compact window (2.1.334+ lowers it near 400k), once this machine shows it (K1).
+  try {
+    const cw = autoCompactWindowCheck();
+    if (cw) checks.push(cw);
+  } catch {
+    /* an unreadable transcript is no finding */
+  }
   // Which servers the Desktop app hands context-doctor's mod, and whether desktop-tools-defer reaches them.
   const at = appToolsCheck();
   if (at) checks.push(at);
@@ -1129,7 +1157,7 @@ export async function runDoctor(): Promise<void> {
     devinCheck(home).status !== "skip";
   // An ok that means a workflow is protected, not internal plumbing (the
   // ledger, the MCP handshake with itself, optional config files existing).
-  const INTERNAL_OK = new Set(["Ledger", "MCP server handshake", "Project config", "Spend budget", "Desktop chat tool use", "Extra usage", "Desktop app tools", "Desktop compact offer", "Autopilot port"]);
+  const INTERNAL_OK = new Set(["Ledger", "MCP server handshake", "Project config", "Spend budget", "Desktop chat tool use", "Extra usage", "Desktop app tools", "Desktop compact offer", "Auto-compact window", "Autopilot port"]);
   const protecting = checks.filter((c) => c.status === "ok" && !INTERNAL_OK.has(c.label));
   console.log("");
   console.log(
