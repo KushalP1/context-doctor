@@ -454,7 +454,7 @@ export declare function savedSince(records: FixRecord[], opts?: {
 }): SinceResult[];
 /** The overlap lines for the priced fixes in a plan, "a and b: why;" each. */
 export declare function overlaps(fixes: Fix[]): string[];
-export declare function renderFixPlan(days: number, billedUsd: number, fixes: Fix[], since: SinceResult[], command?: (s: string) => string, coldResume?: FixInputs["coldResume"], recordProblem?: string, codexBilledUsd?: number, keepWarm?: FixInputs["keepWarm"]): string;
+export declare function renderFixPlan(days: number, billedUsd: number, fixes: Fix[], since: SinceResult[], command?: (s: string) => string, coldResume?: FixInputs["coldResume"], recordProblem?: string, codexBilledUsd?: number, keepWarm?: FixInputs["keepWarm"], onCredits?: "seven_day" | "five_hour"): string;
 export declare function renderFixShare(days: number, billedUsd: number, fixes: Fix[], codexBilledUsd?: number): string;
 export declare function parseFixIds(raw: string, fixes: Fix[]): {
     ids: FixId[];

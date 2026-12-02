@@ -286,6 +286,76 @@ export declare function creditsAheadNow(opts?: CreditsAheadOptions): CreditsAhea
  * At this week's average pace (0.55% an hour) it lasts until the reset."
  */
 export declare function creditsAheadLine(a: CreditsAhead, now: number): string;
+/**
+ * A Claude window reads 100% and has not reset, with extra usage on: every
+ * request until the reset is paid from usage credits. About how much more,
+ * at two paces this machine's own dollars give: the last 24 hours' and this
+ * window's average since it began (the dollar side of the two paces J3
+ * checks on past weeks). List prices, an estimate.
+ */
+export interface CreditsNow {
+    window: "seven_day" | "five_hour";
+    resetsAt: number;
+    /** Hours from now to the reset. */
+    hours: number;
+    /** Claude Code's list-price dollars an hour on this machine, subagents included: over the last 24 hours, and since the window began. */
+    recentUsdPerHour: number;
+    averageUsdPerHour: number;
+    /** The dollars to the reset at the lower and the higher of the two paces. */
+    usdLow: number;
+    usdHigh: number;
+    /** The weekly window's checked pace (limits.ts paceCheck), when there is one: the one that missed less on past weeks. */
+    pace?: "recent" | "average";
+    /** The dollars at that pace. */
+    usd?: number;
+}
+/** The window that is used up now, if one is: the weekly first (it holds longer), else the 5-hour one. */
+export declare function spentWindow(statuses: Array<WindowStatus | undefined>, now: number): WindowStatus | undefined;
+/**
+ * Pure: `status` is a Claude window at 100% (spentWindow), `usage` this
+ * machine's requests since the window began (and the last 24 hours).
+ * Undefined unless extra usage is on, the window is used up and has not
+ * reset, and there are dollars to set a pace.
+ */
+export declare function creditsNow(status: WindowStatus | undefined, extra: ExtraUsage | undefined, usage: Array<Pick<UsagePoint, "ts" | "usd">>, now: number): CreditsNow | undefined;
+export interface CreditsNowOptions {
+    now?: number;
+    logPath?: string;
+    /** Claude Code transcripts to read (tests); default every one touched since the window began. */
+    claudePaths?: string[];
+    /** `~/.claude.json`'s word (tests); default read from the home below. */
+    extraUsage?: ExtraUsage | null;
+    home?: string;
+    /** The Claude windows' statuses when the caller has them (`limits`); default read from the ledger. */
+    statuses?: WindowStatus[];
+}
+/**
+ * creditsNow from this machine: `~/.claude.json` first, then the ledger's
+ * windows, and the transcripts since the window began only when both say it
+ * applies. Never throws: a command's own figures must not be lost to it.
+ */
+export declare function creditsNowFor(opts?: CreditsNowOptions): CreditsNow | undefined;
+/**
+ * One line, for `limits` (with the way to cap it) and `budget` (without:
+ * a budget is set). "Extra usage is on, so the 3 days 2 hours to the reset
+ * run on usage credits, about $160 to $800 more at your pace: $800 at this
+ * window's average $245 a day (the pace that missed less on your past
+ * weeks), $160 at the last 24 hours' $48 a day; at API list prices, an
+ * estimate. To cap it: context-doctor budget <dollars>/day --block."
+ */
+export declare function creditsNowLine(c: CreditsNow, opts?: {
+    capHint?: boolean;
+}): string;
+/**
+ * Past a limit with extra usage on, read cheaply (the ledger and
+ * `~/.claude.json`, no transcripts): which window, for `fix`'s header.
+ */
+export declare function onCreditsNow(opts?: {
+    now?: number;
+    logPath?: string;
+    extraUsage?: ExtraUsage | null;
+    home?: string;
+}): CreditsNow["window"] | undefined;
 /** "at 14:05" within the day, else "on Tue, Nov 17 at 14:05": local time. */
 export declare function whenText(ms: number, now: number): string;
 /** The dollars, in the words every report uses: list prices, an estimate. */

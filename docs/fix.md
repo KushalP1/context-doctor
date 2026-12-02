@@ -44,6 +44,8 @@ context-doctor fix --share                  # the totals, no paths, to post
 
 `fix` runs the same replays as `savings`, `compact-window` and `cache-ttl` on your last 30 days (`--days n`), and lists what to change, largest saving first. Each entry says how it was measured, what it costs in quality, and exactly what it writes.
 
+When your Claude weekly or 5-hour limit reads 100% now (the limits ledger, not yet reset) and extra usage is on (`~/.claude.json`), the header adds one line: "Your weekly limit is used up and extra usage is on, so until it resets every request is paid from usage credits: these levers save real dollars now." Only the ledger and that file are read for it; `fix --json` is unchanged.
+
 Every replay prices a request as `spend` does ([what is billed](spend.md)): its model's row at the time it ran, fast mode and US-only inference as it recorded them, its web searches, and a long prompt's tier. A replay that changes the context re-prices each simulated request at the tier of its own prompt: a smaller window (`compact-window`, `codex-compact`), output moved to a file (`tool-output`) or cleared (autopilot) can take a Haiku 5.5 prompt under 100k tokens (or an OpenAI one under 272k), and all of that request then bills at the lower rates.
 
 | Fix | Writes | Quality |

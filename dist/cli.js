@@ -74,7 +74,7 @@ import { renderPayback, subagentPayback, SUBAGENT_CANDIDATE } from "./subagentpa
 import { compactionQuality, renderCompactionQuality, QUALITY_ROWS } from "./compactquality.js";
 import { isHandoffId, listHandoffs, readHandoff, renderHandoffList, stripControls } from "./handoff.js";
 import { claudeLimitFit, cleanReadings, FABLE_WINDOW, limitSavingsLines, limitsLogPath, limitsReport, readClaudeReadings, renderLimits, renderLimitsReport, windowStatus } from "./limits.js";
-import { cacheCredits, cacheStretchLine, creditsAheadLine, creditsAheadNow, creditsInputs, creditsLines, creditsReport } from "./credits.js";
+import { cacheCredits, cacheStretchLine, creditsAheadLine, creditsAheadNow, creditsInputs, creditsLines, creditsNowFor, creditsNowLine, creditsReport, onCreditsNow } from "./credits.js";
 import { currentTranscript, findSession, recall, renderRecall } from "./recall.js";
 import { measureSubagentCosts, renderCostMedians, saveSubagentCosts } from "./fanout.js";
 import { applyPrune, canonical, installedSkills, planPrune, renderPrune, undoPrune } from "./prune.js";
@@ -1505,8 +1505,9 @@ async function main() {
                 usageError(`--apply: unknown fix ${unknown.join(", ")}. Fixes: ${available.map((f) => f.id).join(", ") || "none available"}.`);
             chosen = ids;
         }
+        // Past a limit with extra usage on: the levers save real dollars now (K3; the ledger only, no transcripts).
         if (!args.json)
-            console.log(renderFixPlan(inputs.days, inputs.billedUsd, fixes, since, selfCommand, inputs.coldResume, inputs.recordProblem, inputs.codexCompact?.billedUsd, inputs.keepWarm));
+            console.log(renderFixPlan(inputs.days, inputs.billedUsd, fixes, since, selfCommand, inputs.coldResume, inputs.recordProblem, inputs.codexCompact?.billedUsd, inputs.keepWarm, onCreditsNow()));
         if (args.apply === undefined && !args.json && process.stdin.isTTY && process.stdout.isTTY && available.length && !inputs.recordProblem) {
             const rl = (await import("node:readline/promises")).createInterface({ input: process.stdin, output: process.stdout });
             console.log("");
@@ -1628,9 +1629,11 @@ async function main() {
             report.windows.splice(report.windows.filter((w) => w.app === "claude").length, 0, fable);
         // Running out before the weekly reset with extra usage on: what the hours past it would cost (the transcripts read only then).
         const ahead = creditsAheadNow({ now: report.now, status: report.windows.find((w) => w.app === "claude" && w.window === "seven_day") });
+        // A window already used up with extra usage on: what the rest of it costs on usage credits (K3; the transcripts read only then).
+        const onCredits = creditsNowFor({ now: report.now, statuses: report.windows.filter((w) => w.app === "claude") });
         console.log(args.json
-            ? JSON.stringify({ ...report, ...(credits ? { credits } : {}), ...(cacheStretches.length ? { cacheCredits: cacheStretches } : {}), ...(ahead ? { creditsAhead: ahead } : {}) }, null, 2)
-            : renderLimits(report, [...cacheStretches.map(cacheStretchLine), ...(credits ? creditsLines(credits, report.now) : [])], ahead ? creditsAheadLine(ahead, report.now) : undefined));
+            ? JSON.stringify({ ...report, ...(credits ? { credits } : {}), ...(cacheStretches.length ? { cacheCredits: cacheStretches } : {}), ...(ahead ? { creditsAhead: ahead } : {}), ...(onCredits ? { creditsNow: onCredits } : {}) }, null, 2)
+            : renderLimits(report, [...cacheStretches.map(cacheStretchLine), ...(credits ? creditsLines(credits, report.now) : [])], ahead ? creditsAheadLine(ahead, report.now) : undefined, onCredits ? { window: onCredits.window, line: creditsNowLine(onCredits, { capHint: true }) } : undefined));
         return;
     }
     if (args.command === "spend") {
@@ -1738,10 +1741,12 @@ async function main() {
         const c = s ? periodCredits(s.start) : undefined;
         // With a budget set: running out before the weekly reset with extra usage on, and what that would cost.
         const ahead = s ? creditsAheadNow() : undefined;
+        // With a budget set and a limit already used up with extra usage on: what the rest of it costs (K3).
+        const onCredits = s ? creditsNowFor() : undefined;
         if (args.json)
-            console.log(JSON.stringify(b && s ? { ...b, spent: s.usd, byTool: s.byTool, periodStart: s.start, periodEnd: s.end, unpriced: s.unpriced ?? null, credits: c ? { usd: c.usd, requests: c.requests, fromHeaders: c.fromHeaders, inferred: c.inferred } : null, creditsAhead: ahead ?? null } : null, null, 2));
+            console.log(JSON.stringify(b && s ? { ...b, spent: s.usd, byTool: s.byTool, periodStart: s.start, periodEnd: s.end, unpriced: s.unpriced ?? null, credits: c ? { usd: c.usd, requests: c.requests, fromHeaders: c.fromHeaders, inferred: c.inferred } : null, creditsAhead: ahead ?? null, creditsNow: onCredits ?? null } : null, null, 2));
         else
-            console.log(withInvocation(renderBudgetStatus(b, s, promptHookInstalled(), c, ahead)));
+            console.log(withInvocation(renderBudgetStatus(b, s, promptHookInstalled(), c, ahead, Date.now(), onCredits)));
         return;
     }
     if (args.command === "compactions") {

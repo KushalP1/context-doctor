@@ -1295,7 +1295,7 @@ export function overlaps(fixes: Fix[]): string[] {
   return OVERLAPS.filter(([a, b]) => priced.has(a) && priced.has(b)).map(([a, b, why]) => `${a} and ${b}: ${why}.`);
 }
 
-export function renderFixPlan(days: number, billedUsd: number, fixes: Fix[], since: SinceResult[], command = (s: string) => `context-doctor ${s}`, coldResume?: FixInputs["coldResume"], recordProblem?: string, codexBilledUsd = 0, keepWarm?: FixInputs["keepWarm"]): string {
+export function renderFixPlan(days: number, billedUsd: number, fixes: Fix[], since: SinceResult[], command = (s: string) => `context-doctor ${s}`, coldResume?: FixInputs["coldResume"], recordProblem?: string, codexBilledUsd = 0, keepWarm?: FixInputs["keepWarm"], onCredits?: "seven_day" | "five_hour"): string {
   const out: string[] = [];
   if (recordProblem) out.push(`⚠ ${recordProblem}`);
   out.push("context-doctor fix: what to change, ranked by what it saves you");
@@ -1303,6 +1303,8 @@ export function renderFixPlan(days: number, billedUsd: number, fixes: Fix[], sin
   if (codexBilledUsd > 0 && billedUsd > 0) out.push(`Last ${days} days of your sessions: Claude Code ${money(billedUsd)} of input, Codex ${money(codexBilledUsd)}, ${priceBasis()}`);
   else if (codexBilledUsd > 0) out.push(`Last ${days} days of your Codex sessions, ${money(codexBilledUsd)} of input ${priceBasis()}`);
   else out.push(`Last ${days} days of your Claude Code sessions, ${money(billedUsd)} of input in the main conversations (subagents not counted) ${priceBasis()}`);
+  // Past a limit with extra usage on (credits.ts onCreditsNow): until it resets every request is paid for.
+  if (onCredits) out.push(`Your ${onCredits === "seven_day" ? "weekly" : "5-hour"} limit is used up and extra usage is on, so until it resets every request is paid from usage credits: these levers save real dollars now.`);
   out.push("─".repeat(66));
   const avail = fixes.filter((f) => f.state === "available");
   // No input billed: there is no history to measure, which is not "all applied".

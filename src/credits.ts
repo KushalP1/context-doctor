@@ -690,6 +690,157 @@ export function creditsAheadLine(a: CreditsAhead, now: number): string {
 const pace = (v: number): string => (v >= 10 ? Math.round(v).toString() : v >= 1 ? v.toFixed(1) : v.toFixed(2));
 
 // ---------------------------------------------------------------------------
+// On usage credits now: what the rest of the window costs (K3)
+// ---------------------------------------------------------------------------
+
+/**
+ * A Claude window reads 100% and has not reset, with extra usage on: every
+ * request until the reset is paid from usage credits. About how much more,
+ * at two paces this machine's own dollars give: the last 24 hours' and this
+ * window's average since it began (the dollar side of the two paces J3
+ * checks on past weeks). List prices, an estimate.
+ */
+export interface CreditsNow {
+  window: "seven_day" | "five_hour";
+  resetsAt: number;
+  /** Hours from now to the reset. */
+  hours: number;
+  /** Claude Code's list-price dollars an hour on this machine, subagents included: over the last 24 hours, and since the window began. */
+  recentUsdPerHour: number;
+  averageUsdPerHour: number;
+  /** The dollars to the reset at the lower and the higher of the two paces. */
+  usdLow: number;
+  usdHigh: number;
+  /** The weekly window's checked pace (limits.ts paceCheck), when there is one: the one that missed less on past weeks. */
+  pace?: "recent" | "average";
+  /** The dollars at that pace. */
+  usd?: number;
+}
+
+const WINDOW_MS: Record<CreditsNow["window"], number> = { seven_day: 7 * DAY, five_hour: 5 * HOUR };
+
+/** The window that is used up now, if one is: the weekly first (it holds longer), else the 5-hour one. */
+export function spentWindow(statuses: Array<WindowStatus | undefined>, now: number): WindowStatus | undefined {
+  const spent = (w: string) => statuses.find((s) => s && s.app === "claude" && s.window === w && !s.resetSince && s.pct >= 100 && s.resetsAt !== undefined && s.resetsAt > now);
+  return spent("seven_day") ?? spent("five_hour");
+}
+
+/**
+ * Pure: `status` is a Claude window at 100% (spentWindow), `usage` this
+ * machine's requests since the window began (and the last 24 hours).
+ * Undefined unless extra usage is on, the window is used up and has not
+ * reset, and there are dollars to set a pace.
+ */
+export function creditsNow(status: WindowStatus | undefined, extra: ExtraUsage | undefined, usage: Array<Pick<UsagePoint, "ts" | "usd">>, now: number): CreditsNow | undefined {
+  if (!status || status.app !== "claude" || (status.window !== "seven_day" && status.window !== "five_hour")) return undefined;
+  if (status.resetSince || status.pct < 100 || status.resetsAt === undefined || status.resetsAt <= now || !extraUsageOn(extra)) return undefined;
+  const window = status.window;
+  const start = status.resetsAt - WINDOW_MS[window];
+  const sum = (from: number) => usage.reduce((a, p) => (p.ts > from && p.ts <= now ? a + p.usd : a), 0);
+  const recentUsdPerHour = sum(now - AHEAD_LOOKBACK_MS) / (AHEAD_LOOKBACK_MS / HOUR);
+  const sinceStart = (now - start) / HOUR;
+  const averageUsdPerHour = sinceStart >= 10 / 60 ? sum(start) / sinceStart : 0;
+  if (!(recentUsdPerHour > 0) && !(averageUsdPerHour > 0)) return undefined;
+  const hours = (status.resetsAt - now) / HOUR;
+  const [lo, hi] = [recentUsdPerHour, averageUsdPerHour].sort((a, b) => a - b);
+  const out: CreditsNow = { window, resetsAt: status.resetsAt, hours, recentUsdPerHour, averageUsdPerHour, usdLow: lo * hours, usdHigh: hi * hours };
+  if (status.paceCheck) {
+    out.pace = status.paceCheck.pace;
+    out.usd = (out.pace === "average" ? averageUsdPerHour : recentUsdPerHour) * hours;
+  }
+  return out;
+}
+
+export interface CreditsNowOptions {
+  now?: number;
+  logPath?: string;
+  /** Claude Code transcripts to read (tests); default every one touched since the window began. */
+  claudePaths?: string[];
+  /** `~/.claude.json`'s word (tests); default read from the home below. */
+  extraUsage?: ExtraUsage | null;
+  home?: string;
+  /** The Claude windows' statuses when the caller has them (`limits`); default read from the ledger. */
+  statuses?: WindowStatus[];
+}
+
+/**
+ * creditsNow from this machine: `~/.claude.json` first, then the ledger's
+ * windows, and the transcripts since the window began only when both say it
+ * applies. Never throws: a command's own figures must not be lost to it.
+ */
+export function creditsNowFor(opts: CreditsNowOptions = {}): CreditsNow | undefined {
+  try {
+    const now = opts.now ?? Date.now();
+    const extra = opts.extraUsage === null ? undefined : opts.extraUsage ?? readExtraUsage(opts.home);
+    if (!extraUsageOn(extra)) return undefined;
+    let statuses = opts.statuses;
+    if (!statuses) {
+      // 30 days: the weekly's pace check replays its last closed windows, as `limits` does.
+      const readings = readClaudeReadings(now - 30 * DAY, opts.logPath ?? limitsLogPath());
+      const five = windowStatus(cleanReadings(readings.filter((r) => r.window === "five_hour")), now);
+      statuses = [claudeWeeklyStatus(readings, now), five].filter((s): s is WindowStatus => !!s);
+    }
+    const s = spentWindow(statuses, now);
+    if (!s?.resetsAt) return undefined;
+    const from = Math.min(s.resetsAt - WINDOW_MS[s.window as CreditsNow["window"]], now - AHEAD_LOOKBACK_MS);
+    return creditsNow(s, extra, claudeUsage(from, now, opts.claudePaths), now);
+  } catch {
+    return undefined;
+  }
+}
+
+/** "3 days 2 hours", "40 hours", "2.5 hours", "35 minutes". */
+function timeLeft(hours: number): string {
+  if (hours < 1) return `${Math.max(1, Math.round(hours * 60))} minutes`;
+  if (hours < 10) return `${Math.round(hours * 10) / 10} hours`;
+  if (hours < 48) return `${Math.round(hours)} hours`;
+  const d = Math.floor(hours / 24), h = Math.round(hours - d * 24);
+  return h ? `${d} days ${h} hour${h === 1 ? "" : "s"}` : `${d} days`;
+}
+
+/**
+ * One line, for `limits` (with the way to cap it) and `budget` (without:
+ * a budget is set). "Extra usage is on, so the 3 days 2 hours to the reset
+ * run on usage credits, about $160 to $800 more at your pace: $800 at this
+ * window's average $245 a day (the pace that missed less on your past
+ * weeks), $160 at the last 24 hours' $48 a day; at API list prices, an
+ * estimate. To cap it: context-doctor budget <dollars>/day --block."
+ */
+export function creditsNowLine(c: CreditsNow, opts: { capHint?: boolean } = {}): string {
+  const weekly = c.window === "seven_day";
+  const rate = (perHour: number) => (weekly ? `${dollars(perHour * 24)} a day` : `${dollars(perHour)} an hour`);
+  const paceText = (which: "recent" | "average") => {
+    const perHour = which === "recent" ? c.recentUsdPerHour : c.averageUsdPerHour;
+    const text = `${which === "recent" ? "the last 24 hours'" : "this window's average"} ${rate(perHour)}`;
+    return c.pace === which ? `${text} (the pace that missed less on your past weeks)` : text;
+  };
+  const at = (which: "recent" | "average") => `${dollars((which === "recent" ? c.recentUsdPerHour : c.averageUsdPerHour) * c.hours)} at ${paceText(which)}`;
+  // The checked pace first; else low to high.
+  const order: Array<"recent" | "average"> = c.pace ? [c.pace, c.pace === "average" ? "recent" : "average"] : c.recentUsdPerHour <= c.averageUsdPerHour ? ["recent", "average"] : ["average", "recent"];
+  const same = dollars(c.usdLow) === dollars(c.usdHigh);
+  const figure = same ? `about ${dollars(c.usdHigh)} more at ${paceText(c.pace ?? "recent")}` : `about ${dollars(c.usdLow)} to ${dollars(c.usdHigh)} more at your pace: ${order.map(at).join(", ")}`;
+  const cap = opts.capHint ? " To cap it: context-doctor budget <dollars>/day --block." : "";
+  return `Extra usage is on, so the ${timeLeft(c.hours)} to the reset run on usage credits, ${figure}; at API list prices, an estimate.${cap}`;
+}
+
+/**
+ * Past a limit with extra usage on, read cheaply (the ledger and
+ * `~/.claude.json`, no transcripts): which window, for `fix`'s header.
+ */
+export function onCreditsNow(opts: { now?: number; logPath?: string; extraUsage?: ExtraUsage | null; home?: string } = {}): CreditsNow["window"] | undefined {
+  try {
+    const now = opts.now ?? Date.now();
+    const extra = opts.extraUsage === null ? undefined : opts.extraUsage ?? readExtraUsage(opts.home);
+    if (!extraUsageOn(extra)) return undefined;
+    const readings = readClaudeReadings(now - 8 * DAY, opts.logPath ?? limitsLogPath());
+    const statuses = (["seven_day", "five_hour"] as const).map((w) => windowStatus(cleanReadings(readings.filter((r) => r.window === w)), now));
+    return spentWindow(statuses, now)?.window as CreditsNow["window"] | undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Words
 // ---------------------------------------------------------------------------
 

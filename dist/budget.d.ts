@@ -23,7 +23,7 @@
  * replies count once. Measured on the author's history: docs/spend.md.
  */
 import { type Tool } from "./spend.js";
-import { type CreditsAhead, type CreditsSummary } from "./credits.js";
+import { type CreditsAhead, type CreditsNow, type CreditsSummary } from "./credits.js";
 import { type CompactTrack } from "./compactcost.js";
 export type Period = "day" | "week";
 export interface Budget {
@@ -188,7 +188,9 @@ export declare function budgetStatus(now?: number, home?: string): string | unde
  * `budget` with no argument, and after setting one: the budget and where the
  * period stands. `ahead`: the weekly limit running out before its reset with
  * extra usage on (credits.ts creditsAheadNow), said in one line.
+ * `onCredits`: a limit already used up with extra usage on, and what the
+ * rest of it costs on usage credits (credits.ts creditsNowFor), one line.
  */
-export declare function renderBudgetStatus(b: Budget | undefined, s: PeriodSpend | undefined, hookInstalled: boolean, credits?: CreditsSummary, ahead?: CreditsAhead, now?: number): string;
+export declare function renderBudgetStatus(b: Budget | undefined, s: PeriodSpend | undefined, hookInstalled: boolean, credits?: CreditsSummary, ahead?: CreditsAhead, now?: number, onCredits?: CreditsNow): string;
 /** Our every-prompt hook in Claude Code, Codex or Gemini CLI, or the plugin's. */
 export declare function promptHookInstalled(home?: string): boolean;

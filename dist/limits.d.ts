@@ -770,9 +770,14 @@ export declare function modelLabel(key: string | undefined): string;
  * credits past a limit (credits.ts creditsLines), placed under the windows;
  * none when nothing went past one. `ahead`: the line on what running out
  * before the weekly reset would cost on usage credits (credits.ts
- * creditsAheadLine), under the weekly window's run-out.
+ * creditsAheadLine), under the weekly window's run-out. `onCredits`: a
+ * window used up with extra usage on, and what the rest of it would cost
+ * on usage credits (credits.ts creditsNowLine), under that window.
  */
-export declare function renderLimits(r: LimitsReport, pastLimit?: string[], ahead?: string): string;
+export declare function renderLimits(r: LimitsReport, pastLimit?: string[], ahead?: string, onCredits?: {
+    window: string;
+    line: string;
+}): string;
 /**
  * `limits --report`: a block to paste into a GitHub issue. Per weekly
  * window: % used, dollars and tokens per 1%, the split by entrypoint and

@@ -34,7 +34,7 @@ import { subagentFiles } from "./subagents.js";
 import { codexFileSpend, codexFiles, geminiFileSpend, geminiFiles, TOOL_NAME } from "./spend.js";
 import { billedCost, isUnbilledModel, priceChangedText, priceTableKey, requestCost } from "./pricing.js";
 import { orgRates, orgRatesLine } from "./orgrates.js";
-import { creditsAheadLine, creditsSince } from "./credits.js";
+import { creditsAheadLine, creditsNowLine, creditsSince } from "./credits.js";
 import { anchorOf, rowsOf } from "./scan.js";
 import { realModel } from "./tokens.js";
 import { isCompactionRow, isTrack, newTrack, trackCompaction } from "./compactcost.js";
@@ -753,8 +753,10 @@ export function budgetStatus(now = Date.now(), home = homedir()) {
  * `budget` with no argument, and after setting one: the budget and where the
  * period stands. `ahead`: the weekly limit running out before its reset with
  * extra usage on (credits.ts creditsAheadNow), said in one line.
+ * `onCredits`: a limit already used up with extra usage on, and what the
+ * rest of it costs on usage credits (credits.ts creditsNowFor), one line.
  */
-export function renderBudgetStatus(b, s, hookInstalled, credits, ahead, now = Date.now()) {
+export function renderBudgetStatus(b, s, hookInstalled, credits, ahead, now = Date.now(), onCredits) {
     if (!b || !s)
         return "No spend budget set. Set one: context-doctor budget 50/day (or 200/week; --block to hold prompts over it).";
     const lines = [
@@ -766,6 +768,8 @@ export function renderBudgetStatus(b, s, hookInstalled, credits, ahead, now = Da
         lines.push(paid);
     if (ahead)
         lines.push(creditsAheadLine(ahead, now));
+    if (onCredits)
+        lines.push(creditsNowLine(onCredits));
     const org = orgRatesLine();
     if (org)
         lines.push(org);

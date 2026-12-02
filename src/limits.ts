@@ -2618,9 +2618,11 @@ function splitLine(list: UsageShare[]): string | undefined {
  * credits past a limit (credits.ts creditsLines), placed under the windows;
  * none when nothing went past one. `ahead`: the line on what running out
  * before the weekly reset would cost on usage credits (credits.ts
- * creditsAheadLine), under the weekly window's run-out.
+ * creditsAheadLine), under the weekly window's run-out. `onCredits`: a
+ * window used up with extra usage on, and what the rest of it would cost
+ * on usage credits (credits.ts creditsNowLine), under that window.
  */
-export function renderLimits(r: LimitsReport, pastLimit: string[] = [], ahead?: string): string {
+export function renderLimits(r: LimitsReport, pastLimit: string[] = [], ahead?: string, onCredits?: { window: string; line: string }): string {
   const out: string[] = ["USAGE LIMITS", "═".repeat(60)];
   if (!r.windows.length && !r.resets.length) {
     out.push(
@@ -2641,7 +2643,11 @@ export function renderLimits(r: LimitsReport, pastLimit: string[] = [], ahead?: 
     }
     if (s.resetsAt) out.push(`  Resets ${clock(s.resetsAt, r.now)} (in ${hm(s.resetsAt - r.now)}).`);
     if (s.silent) out.push(`  ${silentLine(s.silent, r.now, true)} No pace or run-out time from the old reading.`);
-    else if (s.stale) out.push(`  The newest reading is ${hm(age)} old: no pace or run-out time from it until a new one comes in.`);
+    else if (s.pct >= 100) {
+      // A used-up meter stays at 100% until the reset: a % an hour read from it describes nothing.
+      out.push("  At 100%: the meter stays there until the reset, so it shows no pace.");
+      if (onCredits && s.app === "claude" && s.window === onCredits.window) out.push(`  ${onCredits.line}`);
+    } else if (s.stale) out.push(`  The newest reading is ${hm(age)} old: no pace or run-out time from it until a new one comes in.`);
     else if (s.recentPerHour === undefined) out.push("  Pace: not enough recent readings.");
     else if (s.paceCheck && s.averagePerHour !== undefined) {
       // Both paces checked on past weeks: name the one the run-out uses.
