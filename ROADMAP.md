@@ -478,7 +478,7 @@ the estimator to noise. Calibration needs a real tokenizer, not this data.
 
 Each release with the measurements behind it. Dollar figures are as measured when the release shipped, with the prices and counting of the time; the 0.32 audit fixed both, and the README's headline figures are the re-measured ones.
 
-## Shipped on main, not yet released
+## Shipped in 0.55.0: GPT-5.6 Sol's price after its promotion, and a feedback form
 
 - **GPT-5.6 Sol priced after its promotion.** Sol's $4 / $20 per million ran until November 30, 2026; OpenAI's price page now lists $5 / $30 / $0.50 cached, and $10 / $45 / $1 for prompts over 272k (read 2026-12-02). Until now, Sol and the `gpt-5.6` alias requests from December 1 were priced at the old rate and flagged as an estimate; they are now priced at the new rate, including the long-prompt tier. A price change in `src/pricing.ts` can now carry its own long-prompt tier (`thenLong`); before, the long tier was dropped once a price changed. The weekly price check is green again, `--dated` included.
 - **A feedback form.** A two-minute GitHub issue form (`.github/ISSUE_TEMPLATE/feedback.yml`): which tools you use, what you ran, what it told you, what was unclear, what would make it worth keeping. It asks for totals only, never transcripts. The README links it under the savings figure and in Contributing. npm keywords now include usage limits, rate limits, cost tracking and the Claude Code plugin.
