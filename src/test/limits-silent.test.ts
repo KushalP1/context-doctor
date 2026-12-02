@@ -120,7 +120,8 @@ test("limits: the line under the window's row; while it runs, an estimate for no
   const text = renderLimits(r);
   assert.match(text, /\n {2}No weekly reading since .+ \(10%\); the 5-hour meter rose \d+ points after it: about \d+% \(±\d+\) now, from the 5-hour exchange; an estimate\. No pace or run-out time from the old reading\.\n/);
   assert.match(text, /\n {2}No weekly reading after [A-Z][a-z]{2} \d{1,2} \d\d:\d\d \(10%\); the 5-hour meter rose \d+ points after it: about \d+% \(±\d+\) now, /);
-  assert.ok(!/UTC/.test(text), "one clock on screen: local");
+  // One clock on screen, local: the header names the zone (which is "UTC" on a machine set to UTC, as CI is), nothing below it says UTC.
+  assert.ok(!/UTC/.test(text.split("\n").slice(1).join("\n")), "one clock on screen: local");
   assert.match(renderLimitsReport(r), /\n- \d{4}-\d\d-\d\d to \d{4}-\d\d-\d\d: No weekly reading after /);
   // The same readings with the weekly written throughout: no line, the pace as before.
   const full = join(dir, "full.jsonl");
