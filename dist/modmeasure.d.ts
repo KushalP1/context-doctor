@@ -21,12 +21,20 @@
  *  - appends the MCP servers the mod's `tool.describe` saw this session
  *    (their type, tool count, whether already behind tool search), when
  *    they changed, to the tools ledger (apptools.ts), for `fix` and `doctor`;
+ *  - from Claude Code 2.1.333, `promptCache` (warm or not, `expiresAt`,
+ *    `ttl`, the last miss's causes): each new miss goes to the miss log
+ *    with Claude Code's cause (missledger.ts, recordModMiss), the status
+ *    line's log, for `cache-misses`; the band's clock takes its `expiresAt`
+ *    and `ttl` over the transcript's guess. Older versions send none and
+ *    nothing changes;
  *  - prints what the band needs, as JSON: the cache clock read from the
- *    transcript's tail (coldresume.ts), the re-write's price, the price.
+ *    transcript's tail (coldresume.ts), the re-write's price, the price,
+ *    and whether Claude Code keeps the cache warm by itself (its own
+ *    keepalive, claudedir.ts), which keep-warm stands down for.
  *
  * Silent like the status line: anything unreadable prints `{}` and exits 0.
  * Off: CONTEXT_DOCTOR_NO_LIMITS_LOG=1 (the limits), CONTEXT_DOCTOR_NO_COST_LOG=1
- * (the cost ledger).
+ * (the cost ledger), CONTEXT_DOCTOR_NO_MISS_LOG=1 (the miss log, as for the status line).
  */
 import type { BandData } from "./mod/logic.js";
 /** What the mod sends: `session.measure`'s input, and who the session is. All optional. */
@@ -50,7 +58,16 @@ export interface ModMeasureInput {
     surface?: unknown;
     /** The MCP servers `tool.describe` showed the mod this session, when they changed since it last sent them (apptools.ts). */
     tools?: unknown;
+    /** Claude Code's `promptCache` (2.1.333+): `isWarm`, `expiresAt` (ms), `ttl`, `lastMissCauses`, `recacheTokens`. */
+    promptCache?: unknown;
 }
+/** Claude Code's `promptCache`, checked: what the band and the miss log read of it. Undefined when absent or not that shape. */
+export declare function promptCacheOf(v: unknown, now?: number): {
+    isWarm: boolean;
+    expiresAt?: number;
+    ttlMs?: number;
+    lastMissCauses?: string[];
+} | undefined;
 /**
  * The mod's windows in the status line's shape, `{ five_hour: { used_percentage,
  * resets_at } }`, resets in epoch seconds: the one shape recordLimits reads.

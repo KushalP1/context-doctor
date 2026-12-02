@@ -902,6 +902,94 @@ test("keep-warm: a ping that finds the cache cold, the dollar limit, Stop, a ses
     assert.equal(state().kw.stopped, "this Claude Code has no $.model.fork");
     assert.equal(state().kw.pings, 0);
 });
+// -- K4: Claude Code's own cache clock, miss causes and keepalive (2.1.333's promptCache) -----------
+/** A home whose session re-wrote its whole 520k context two minutes ago (a miss), on the 1-hour cache. */
+function missHome(now) {
+    const { home, cwd } = sessionHome(2, now);
+    const proj = join(home, ".claude", "projects", cwd.replace(/[^A-Za-z0-9]/g, "-"));
+    const u = (i, read, write, ago) => JSON.stringify({ type: "assistant", uuid: `k${i}`, sessionId: "sess-1", timestamp: new Date(now - ago * MIN).toISOString(), message: { id: `k${i}`, model: "claude-opus-5-5", content: [], usage: { input_tokens: 10, cache_read_input_tokens: read, cache_creation_input_tokens: write, output_tokens: 200, cache_creation: { ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: write } } } });
+    writeFileSync(join(proj, "sess-1.jsonl"), [u(0, 0, 500_000, 10), u(1, 0, 520_000, 2)].join("\n") + "\n");
+    return { home, cwd };
+}
+const MISSES = (home) => join(home, ".claude", ".context-doctor-misses.jsonl");
+const measured = (promptCache) => ({ context: { tokens: 520_010, window: 1_000_000 }, rateLimits: [], cost: { usd: 9.87 }, ...(promptCache ? { promptCache } : {}), changed: promptCache ? ["cost", "promptCache"] : ["cost"] });
+test("K4: with promptCache the mod logs the new miss with Claude Code's cause once, and the band's clock is Claude Code's; cache-misses names it", async () => {
+    const now = Date.now();
+    const { home, cwd } = missHome(now);
+    const s = engine(home, { cwd, now });
+    await fire(s, "session.start", { cwd, surface: "desktop", isInteractive: true });
+    const pc = { isWarm: true, expiresAt: now + 45 * MIN, ttl: "1h", lastMissCauses: ["tools_changed"], recacheTokens: 520_010 };
+    await fire(s, "session.measure", measured(pc));
+    assert.deepEqual(s.runs[0].slice(1), [cli, "mod", "measure"]);
+    const line = JSON.parse(readFileSync(MISSES(home), "utf8").trim());
+    assert.deepEqual([line.s, line.causes, line.n, line.tok, line.src, line.ttl], ["sess-1", ["tools_changed"], 1, 520_000, "mod", "1h"]);
+    assert.equal(line.at, Math.floor((now - 2 * MIN) / 1000), "the re-write's own time");
+    // Claude Code's clock: 45 minutes left, not the transcript's 58.
+    assert.equal(state().data.expiresAt, now + 45 * MIN);
+    assert.equal(state().data.ttlMs, 60 * MIN);
+    // The next turn, the same miss: not logged twice.
+    await fire(s, "session.measure", measured(pc));
+    assert.equal(readFileSync(MISSES(home), "utf8").trim().split("\n").length, 1);
+    // cache-misses on that history gives the miss Claude Code's cause, not the transcript's guess.
+    const r = spawnSync(process.execPath, [cli, "cache-misses"], { encoding: "utf8", env: { ...sandboxEnv(home), CONTEXT_DOCTOR_NO_CALIBRATION: "1" }, cwd });
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, /Cause in Claude Code's own words, for 1 of 1 \(logged by the status line or the plugin's mod\):\n\s+1  tool definitions changed/);
+    assert.match(r.stdout, /tool definitions changed \(Claude Code\)/);
+});
+test("K4: an older Claude Code (no promptCache) measures exactly as before: no miss log, the transcript's clock", async () => {
+    const now = Date.now();
+    const { home, cwd } = missHome(now);
+    const s = engine(home, { cwd, now });
+    await fire(s, "session.start", { cwd, surface: "desktop", isInteractive: true });
+    await fire(s, "session.measure", measured());
+    assert.equal(existsSync(MISSES(home)), false);
+    const d = state().data;
+    assert.equal(d.expiresAt, undefined);
+    assert.equal(d.keepalive, undefined);
+    assert.equal(d.ttlMs, 60 * MIN);
+    assert.equal(d.lastReplyAt, now - 2 * MIN);
+    // promptCache before any miss: the clock, still no line.
+    await fire(s, "session.measure", measured({ isWarm: true, expiresAt: now + 58 * MIN, ttl: "1h" }));
+    assert.equal(existsSync(MISSES(home)), false);
+    // CONTEXT_DOCTOR_NO_MISS_LOG=1 keeps the mod's misses out, as the status line's.
+    const off = missHome(now);
+    const r = spawnSync(process.execPath, [cli, "mod", "measure"], { input: JSON.stringify({ sessionId: "sess-1", cwd: off.cwd, model: "claude-opus-5-5", promptCache: { isWarm: true, ttl: "1h", lastMissCauses: ["tools_changed"] } }), encoding: "utf8", env: { ...sandboxEnv(off.home), CONTEXT_DOCTOR_NO_MISS_LOG: "1" } });
+    assert.equal(r.status, 0);
+    assert.equal(existsSync(MISSES(off.home)), false);
+});
+test("K4: keep-warm stands down when Claude Code's own keepalive is on (and says so), stops one already running, and works as before when it is off", async () => {
+    const now = Date.now();
+    const flag = (home, v) => writeFileSync(join(home, ".claude.json"), JSON.stringify({ cachedGrowthBookFeatures: { tengu_sequential_cloud: v } }));
+    // On: refused in plain words, nothing armed, nothing sent.
+    const on = sessionHome(10, now);
+    flag(on.home, { enabled: true, touchIntervalSeconds: 30, activityWindowMinutes: 60 });
+    const s = engine(on.home, { cwd: on.cwd, now });
+    await fire(s, "session.start", { cwd: on.cwd, surface: "desktop", isInteractive: true });
+    await fire(s, "session.measure", measured({ isWarm: true, expiresAt: now + 50 * MIN, ttl: "1h" }));
+    assert.deepEqual(state().data.keepalive, { minutes: 60 });
+    const said = await fire(s, "command.run", { command: KEEP_WARM_COMMAND, args: "2h" });
+    assert.match(said.text, /^Not started: Claude Code keeps this session's cache warm by itself: its own keepalive is on for your account/);
+    assert.match(said.text, /keep-warm stands down\.$/);
+    assert.equal(state().kw, undefined);
+    assert.match((await fire(s, "command.run", { command: KEEP_WARM_COMMAND, args: "" })).text, /stands down/);
+    await tickOnce(s, now + 54.6 * MIN);
+    assert.equal(s.forks.length, 0);
+    // Off (the author's account today): armed as before.
+    const off = sessionHome(10, now);
+    flag(off.home, false);
+    const o = engine(off.home, { cwd: off.cwd, now });
+    await fire(o, "session.start", { cwd: off.cwd, surface: "desktop", isInteractive: true });
+    await fire(o, "session.measure", measured());
+    assert.equal(state().data.keepalive, undefined);
+    assert.match((await fire(o, "command.run", { command: KEEP_WARM_COMMAND, args: "2h" })).text, /^Keeping this session's prompt cache warm/);
+    // The flag turns on while it runs: the next turn's measure says so, and the next tick stops it for good.
+    flag(off.home, {});
+    await fire(o, "session.measure", measured());
+    await tickOnce(o, now + MIN);
+    assert.equal(state().kw.stopped, "Claude Code now keeps the cache warm by itself (its own keepalive is on)");
+    assert.match(o.toasts.at(-1), /^context-doctor: stopped keeping the cache warm: Claude Code now keeps the cache warm by itself/);
+    assert.equal(o.forks.length, 0);
+});
 // -- The Desktop app's own tools behind tool search (G1: tool.describe) ---------------------
 /** `tool.describe` through the mod, the engine's own answer beneath it (2.1.326+: `mcpServer` on the input). */
 const describe = (s, tool, over = { mcpServer: { type: "sdk" } }) => fire(s, "tool.describe", { tool, description: `about ${tool}`, provider: { plugin: "engine", tier: "core" }, ...over }, (e) => ({ description: e.description }));

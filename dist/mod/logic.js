@@ -67,6 +67,18 @@ export function priceText(d) {
         return `session ${money(d.ccUsd)} (Claude Code's figure)`;
     return undefined;
 }
+/**
+ * When the cache goes cold: Claude Code's own `expiresAt` when it said one
+ * (2.1.333+), else the transcript's last reply plus the lifetime it wrote.
+ * Undefined when neither is known.
+ */
+export function cacheExpiry(d) {
+    if (!d)
+        return undefined;
+    if (typeof d.expiresAt === "number" && Number.isFinite(d.expiresAt))
+        return d.expiresAt;
+    return d.lastReplyAt !== undefined && d.ttlMs !== undefined ? d.lastReplyAt + d.ttlMs : undefined;
+}
 /** "~$0.04", or "under $0.01" where `money` would say "<$0.01". */
 function about(n) {
     return n < 0.01 ? "under $0.01" : `~${money(n)}`;
@@ -89,7 +101,7 @@ export function band(d, now, surface, opts = {}) {
     const big = d.tokens !== undefined && d.tokens >= d.coldMinTokens;
     const known = d.tokens !== undefined && d.lastReplyAt !== undefined && d.ttlMs !== undefined;
     if (known) {
-        const expiresAt = d.lastReplyAt + d.ttlMs;
+        const expiresAt = cacheExpiry(d);
         const coldAt = expiresAt + (d.coldMarginMs ?? 0);
         const cost = d.rewriteUsd !== undefined ? ` (~${money(d.rewriteUsd)})` : "";
         // The return the cold-resume offer is about: past the cache's life by the margin, big enough, and not about to be compacted by Claude Code anyway.
@@ -243,6 +255,10 @@ export function outcome(stdout, stderr, exitCode) {
  * On the author's 30 days (2026-11-15) a 2-hour cap would have sent 918
  * pings ($87) and kept 56 of 183 cold returns warm ($275 of re-writes): $188
  * net. `cache-misses` prices it on your own history.
+ *
+ * It stands down when Claude Code keeps the cache warm by itself (its own
+ * keepalive, `BandData.keepalive`, on a 1-hour cache): it refuses to start,
+ * and one already running stops, saying why.
  */
 export const KEEP_WARM_COMMAND = "context-doctor-keep-warm";
 export const KEEP_WARM_MAX_HOURS = 8;
@@ -299,11 +315,26 @@ const everyText = (ttlMs) => (pingEvery(ttlMs) >= 60 * MIN - 5 * MIN ? "55 minut
 export function pingEstimateUsd(d) {
     return d.perMessageUsd !== undefined ? d.perMessageUsd * 1.05 : undefined;
 }
+/**
+ * Claude Code keeps this cache warm by itself: its keepalive is on for the
+ * account and the session writes the 1-hour cache (it never runs on a
+ * 5-minute one: an API key, usage credits).
+ */
+export function claudeKeepsWarm(d) {
+    return !!d?.keepalive && (d.ttlMs ?? 0) >= 60 * MIN;
+}
+/** Keep-warm standing down, in plain words. */
+export function standDownText(d) {
+    const m = d.keepalive?.minutes ?? 60;
+    return `Claude Code keeps this session's cache warm by itself: its own keepalive is on for your account and renews the cache for ${duration(m * MIN)} after your last message, then the cache lasts its hour (${duration(m * MIN + 60 * MIN)} in all). context-doctor's pings would only add cost, so keep-warm stands down.`;
+}
 /** Why keeping warm cannot start now, or undefined when it can. */
 export function keepWarmRefusal(d, now) {
     if (!d || d.tokens === undefined || d.lastReplyAt === undefined || d.ttlMs === undefined)
         return "nothing measured in this session yet: send a message first, then run it as you leave.";
-    if (now - d.lastReplyAt >= d.ttlMs)
+    if (claudeKeepsWarm(d))
+        return standDownText(d);
+    if (now >= cacheExpiry(d))
         return `the cache already expired (idle ${duration(now - d.lastReplyAt)}): a ping now would write the whole context again. Run it before you step away.`;
     if (pingEstimateUsd(d) === undefined)
         return "this session's model has no known price, so the dollar limit could not be kept.";
@@ -323,8 +354,12 @@ export function keepWarmStep(kw, d, now, everyMs) {
         return { do: "stop", why: `its ${duration(kw.until - kw.armedAt)} are up` };
     if (!d || d.lastReplyAt === undefined || d.ttlMs === undefined)
         return { do: "wait" };
-    const last = Math.max(d.lastReplyAt, kw.lastPingAt ?? 0);
-    if (now - last >= d.ttlMs)
+    if (claudeKeepsWarm(d))
+        return { do: "stop", why: "Claude Code now keeps the cache warm by itself (its own keepalive is on)" };
+    // The cache's end: Claude Code's word or the last reply's, or a later ping's.
+    const expires = Math.max(cacheExpiry(d), (kw.lastPingAt ?? 0) + d.ttlMs);
+    const last = expires - d.ttlMs;
+    if (now >= expires)
         return { do: "stop", why: "the cache expired before a ping could go out (Claude Code closed, or the machine asleep)" };
     if (now - last < (everyMs ?? pingEvery(d.ttlMs) - KEEP_WARM_TICK_MS))
         return { do: "wait" };
@@ -367,6 +402,8 @@ export function keepWarmStatusText(kw, d, now) {
     if (kw && !kw.stopped)
         return `${keepWarmText(kw, now).replace(/^context-doctor: /, "")}. /${KEEP_WARM_COMMAND} off stops it.`;
     const last = kw?.stopped ? `Last time it stopped: ${kw.stopped} (${kw.pings} ping${kw.pings === 1 ? "" : "s"}, ~${money(kw.spentUsd)}). ` : "";
+    if (d && claudeKeepsWarm(d))
+        return `${last}${standDownText(d)}`;
     const est = d ? pingEstimateUsd(d) : undefined;
     const each = d?.tokens !== undefined && est !== undefined ? `Here a ping reads ~${tokens(d.tokens)} tokens, ~${money(est)} at list price, every ${everyText(d.ttlMs ?? 60 * MIN)} while you are away. ` : "";
     return `${last}${each}To keep the cache warm while you step away: /${KEEP_WARM_COMMAND} 2h (at most ${KEEP_WARM_MAX_HOURS}h), with a dollar limit such as $5 (default ${money(KEEP_WARM_DEFAULT_CAP_USD)}). context-doctor cache-misses shows what it would have saved on your history.`;
@@ -414,7 +451,9 @@ export function ringSvg(pct, size = 64) {
  * expires. The clock is the transcript's last reply (`lastReplyAt`), or
  * keep-warm's last ping when later, plus the lifetime that reply wrote
  * (`ttlMs`: an hour when its `usage.cache_creation.ephemeral_1h_input_tokens`
- * is above 0, else 5 minutes; coldresume.ts). The prices are `mod measure`'s
+ * is above 0, else 5 minutes; coldresume.ts). From Claude Code 2.1.333 its
+ * own `promptCache.expiresAt` and `ttl` replace that guess (cacheExpiry), a
+ * later ping still counting. The prices are `mod measure`'s
  * (a cache read of the context now, a write of it after), scaled to Claude
  * Code's own context figure when it has one. Shown only in the pane, which
  * the person opens: never the band.
@@ -427,7 +466,7 @@ export function cacheLine(d, live, now, lastPingAt) {
     const scale = t / d.tokens;
     const nowUsd = d.perMessageUsd !== undefined ? d.perMessageUsd * scale : undefined;
     const coldUsd = d.rewriteUsd !== undefined ? d.rewriteUsd * scale : undefined;
-    const expiresAt = Math.max(d.lastReplyAt, lastPingAt ?? 0) + d.ttlMs;
+    const expiresAt = Math.max(cacheExpiry(d), (lastPingAt ?? 0) + d.ttlMs);
     if (now < expiresAt) {
         const left = duration(expiresAt - now);
         return nowUsd !== undefined && coldUsd !== undefined

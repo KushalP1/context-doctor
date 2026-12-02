@@ -28,9 +28,10 @@ sooner and they would have read it; the status line shows until when it is warm.
   • A loop: 3 wake-ups every ~6 min on a 5-minute cache, $3.13 (s2.jsonl).
     Wake every 4:30 (270s) instead: the delay counts from the end of a turn, the TTL from its last request.
 
-Why, in Claude Code's words: nothing recorded yet. Claude Code 2.1.260+ diagnoses
-each miss (tools changed, system prompt changed, idle past the TTL...) and tells
-the status line; `context-doctor install --statusline` records it for this report.
+Why, in Claude Code's words: nothing recorded yet. Claude Code diagnoses each miss
+(tools changed, system prompt changed, idle past the TTL...) and tells the status
+line (2.1.260+) and, from 2.1.333, the plugin's mod in the Desktop app and VS Code;
+`context-doctor install --statusline` or the plugin records it from then on.
 
 By Claude Code version (versions with 50+ requests):
   version   requests  1st req writes/req  1h share  miss rate

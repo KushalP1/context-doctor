@@ -9,9 +9,11 @@
  * it and keeps the rest of the plugin.
  *
  *  - After each turn (`session.measure`) it runs `context-doctor mod measure`
- *    with Claude Code's rate-limit windows and session cost: the CLI keeps
- *    them (the limits ledger; Claude Code's cost beside ours) and answers
- *    with the band's figures.
+ *    with Claude Code's rate-limit windows and session cost, and from 2.1.333
+ *    its prompt-cache state (`promptCache`: warm or not, until when, why it
+ *    last missed): the CLI keeps them (the limits ledger; Claude Code's cost
+ *    beside ours; each new miss with Claude Code's cause) and answers with
+ *    the band's figures.
  *  - A band above the prompt, only when it pays: the cache about to go cold
  *    or gone cold on a big context (with the re-write's price), the session
  *    past a price threshold. On a cold return a "Compact first" button calls
@@ -25,6 +27,8 @@
  *    idle (4.5 on a 5-minute cache), until the hours or the dollars run out,
  *    a ping finds the cache cold, the session ends, or Stop. Never armed but
  *    by that command, never again by itself; the band shows it while it runs.
+ *    It stands down, and says so, when Claude Code keeps the 1-hour cache
+ *    warm by itself (its own keepalive, on for the account).
  *  - `/context-doctor-usage` opens the usage view the Desktop app dropped:
  *    the context ring and the limit windows from Claude Code's own figures,
  *    tokens and dollars by model for today, 7 and 30 days, and the running
@@ -94,7 +98,7 @@ async function measure($, e) {
         const tools = seenServers(S.tools);
         const toolsKey = tools.length ? JSON.stringify(tools) : "";
         const send = toolsKey !== "" && toolsKey !== S.toolsSent;
-        const run = await $.process.run(["node", cliOf($), "mod", "measure"], { stdin: JSON.stringify({ sessionId, cwd, model, rateLimits: e.rateLimits, cost: e.cost, context: e.context, ...(send ? { tools, ...(S.surface ? { surface: S.surface } : {}) } : {}) }), timeoutMs: MEASURE_TIMEOUT_MS });
+        const run = await $.process.run(["node", cliOf($), "mod", "measure"], { stdin: JSON.stringify({ sessionId, cwd, model, rateLimits: e.rateLimits, cost: e.cost, context: e.context, ...(e.promptCache ? { promptCache: e.promptCache } : {}), ...(send ? { tools, ...(S.surface ? { surface: S.surface } : {}) } : {}) }), timeoutMs: MEASURE_TIMEOUT_MS });
         if (send && run.exitCode === 0)
             S.toolsSent = toolsKey;
         const got = JSON.parse(run.stdout || "{}");

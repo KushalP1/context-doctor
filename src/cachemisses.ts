@@ -33,6 +33,13 @@
  * wake-ups (anthropics/claude-code#104736). Three or more in a row in one
  * session, at the same interval (within 90 s or 2%), are named as a loop,
  * with the interval that keeps the cache warm.
+ *
+ * Each miss takes Claude Code's own cause where it named one (ROADMAP K4):
+ * the status line logs `prompt_cache.last_miss_cause` (2.1.260+) and the
+ * plugin's mod `promptCache.lastMissCauses` (2.1.333+) to the miss log
+ * (missledger.ts); a miss in the same session within a few minutes of a
+ * logged one is that miss. The rest keep the cause read from the transcript,
+ * and the report says which is which.
  */
 
 import { listSessions, isClaudeSession } from "./session.js";
@@ -40,7 +47,8 @@ import { rowsOf, slimUsage, type Extractor } from "./scan.js";
 import { formatTokens, isCodeLike, realModel, tokensForLength } from "./tokens.js";
 import { CACHE_WRITE_1H, CACHE_WRITE_5M, requestCost } from "./pricing.js";
 import { compareVersions } from "./modelswitch.js";
-import { diagnosedMisses, missLogPath, type DiagnosedMisses } from "./missledger.js";
+import { diagnosedMisses, missLogPath, MISS_CAUSES, statedMisses, type DiagnosedMisses, type Rewrite, type StatedMiss } from "./missledger.js";
+import { readCacheKeepalive, type CacheKeepalive } from "./claudedir.js";
 import { coldReturns, renderColdReturns, type ColdReturnReport } from "./coldreturns.js";
 
 /** Dollars as a person reads them: "$1,925", "$12.26", "$0". */
@@ -75,6 +83,8 @@ export interface CacheMiss {
   readShare: number;
   gapSeconds: number;
   cause: MissCause;
+  /** Claude Code's own causes for this miss, from the miss log, when it named them (`cause` is then the transcript's guess, unused). */
+  stated?: string[];
   /** Above the cache-read price; undefined when the model has no known price. */
   extraUsd?: number;
 }
@@ -124,7 +134,12 @@ export interface CacheMissReport {
   unpricedMisses: number;
   byModel: Array<{ model: string } & MissStats>;
   bySize: Array<{ bucket: string } & MissStats>;
+  /** The transcript's cause of each miss Claude Code did not name a cause for (all of them when the miss log has none). */
   causes: Record<MissCause, number>;
+  /** The misses Claude Code named a cause for (status line or mod), by those causes; absent when none matched. */
+  stated?: Array<{ causes: string[]; label: string; misses: number; extraUsd: number }>;
+  /** Claude Code's own keepalive for this account (claudedir.ts), when its flag is cached. */
+  keepalive?: CacheKeepalive;
   /** Advice the data supports (model versions with fewer misses, context size), possibly none. */
   recommendations: string[];
   /** The costliest misses. */
@@ -281,6 +296,67 @@ export const MISS_ROWS: Extractor<{ lastId?: string; user: boolean }> = {
     out.push(r);
   },
 };
+
+/**
+ * The requests in one transcript that wrote most of the context again, by the
+ * miss definition above but at any gap (Claude Code's own count includes a
+ * cache gone cold after a pause): the previous main-chain request over 20k
+ * tokens, no compaction or context edit between (Claude Code calls those
+ * expected rebuilds), and over 60% of that context written. For the mod's
+ * miss log (recordModMiss), which knows the cause but not the time.
+ */
+export function rewritesInTranscript(path: string): Rewrite[] {
+  const out: Rewrite[] = [];
+  let prev: { total: number } | undefined;
+  let compacted = false, edited = false;
+  for (const r of rowsOf<MissRow>(path, MISS_ROWS)) {
+    if (r.k === "c") { compacted = true; continue; }
+    if (r.k !== "r") continue;
+    if (r.ed) edited = true;
+    const write = num(r.u.cache_creation_input_tokens);
+    const total = write + num(r.u.cache_read_input_tokens) + num(r.u.input_tokens);
+    if (prev && !compacted && !edited && prev.total > MIN_CONTEXT && write > MISS_SHARE * prev.total) out.push({ at: r.at, write });
+    prev = { total };
+    compacted = false;
+    edited = false;
+  }
+  return out;
+}
+
+/** A logged miss this long before a transcript's request (Claude Code notes it as the reply starts; the row is written as it ends) or after it is the same miss. */
+const STATED_BEFORE_MS = 10 * 60_000;
+const STATED_AFTER_MS = 60_000;
+
+/**
+ * Give each miss Claude Code's causes where the miss log has a line for it:
+ * the same session (the transcript's file name), the nearest logged time
+ * within the window above, each line used once. Returns how many matched.
+ */
+export function attachStated(misses: CacheMiss[], stated: StatedMiss[]): number {
+  const bySession = new Map<string, StatedMiss[]>();
+  for (const m of stated) bySession.set(m.s, [...(bySession.get(m.s) ?? []), m]);
+  const used = new Set<StatedMiss>();
+  let n = 0;
+  for (const miss of [...misses].sort((a, b) => a.at.localeCompare(b.at))) {
+    const sid = miss.path.split(/[\\/]/).pop()?.replace(/\.jsonl$/, "") ?? "";
+    const at = Date.parse(miss.at);
+    let best: StatedMiss | undefined;
+    for (const m of bySession.get(sid) ?? []) {
+      if (used.has(m) || m.at < at - STATED_BEFORE_MS || m.at > at + STATED_AFTER_MS) continue;
+      if (!best || Math.abs(m.at - at) < Math.abs(best.at - at)) best = m;
+    }
+    if (!best) continue;
+    used.add(best);
+    miss.stated = best.causes;
+    n++;
+  }
+  return n;
+}
+
+/** Claude Code's causes in words: "tool definitions changed + model changed". */
+export function statedLabel(causes: string[]): string {
+  return causes.map((c) => MISS_CAUSES[c]?.label ?? c.replace(/_/g, " ")).join(" + ") || "unknown";
+}
 
 /** Misses in one transcript; `since` drops requests before it. */
 /** What `onRequest` is told about each main-chain request in the period. */
@@ -683,10 +759,7 @@ export function cacheMisses(days = 30, paths?: string[], onProgress?: (done: num
             m.eligible++;
             if (miss) m.misses++;
           }
-          if (miss) {
-            all.push(miss);
-            causes[miss.cause]++;
-          }
+          if (miss) all.push(miss);
         },
         (writeUsd, info) => {
           requests++;
@@ -715,6 +788,17 @@ export function cacheMisses(days = 30, paths?: string[], onProgress?: (done: num
     }
   }
   onProgress?.(targets.length, targets.length);
+  // Claude Code's own cause where the miss log names one; the transcript's for the rest.
+  attachStated(all, statedMisses(since, missLog));
+  const stated = new Map<string, { causes: string[]; label: string; misses: number; extraUsd: number }>();
+  for (const m of all) {
+    if (!m.stated) { causes[m.cause]++; continue; }
+    const key = m.stated.join(",");
+    const g = stated.get(key) ?? stated.set(key, { causes: m.stated, label: statedLabel(m.stated), misses: 0, extraUsd: 0 }).get(key)!;
+    g.misses++;
+    g.extraUsd += m.extraUsd ?? 0;
+  }
+  const keepalive = readCacheKeepalive();
   const uncached = uncachedRequests(days, targets);
   const finish = (s: MissStats): MissStats => ({ ...s, rate: s.eligible ? s.misses / s.eligible : 0 });
   const byModel = [...models.entries()].map(([model, s]) => ({ model, ...finish(s) })).sort((a, b) => b.rate - a.rate);
@@ -732,6 +816,8 @@ export function cacheMisses(days = 30, paths?: string[], onProgress?: (done: num
     byModel,
     bySize,
     causes,
+    ...(stated.size ? { stated: [...stated.values()].sort((a, b) => b.misses - a.misses || b.extraUsd - a.extraUsd) } : {}),
+    ...(keepalive ? { keepalive } : {}),
     recommendations: recommend(byModel, bySize),
     largest: [...all].sort((a, b) => (b.extraUsd ?? 0) - (a.extraUsd ?? 0) || b.writeTokens - a.writeTokens).slice(0, 10),
     ...versionReport(versions),
@@ -987,9 +1073,10 @@ function wrap(text: string, width: number): string[] {
 export function renderDiagnosed(d: DiagnosedMisses): string[] {
   if (d.misses === 0) {
     return [
-      "Why, in Claude Code's words: nothing recorded yet. Claude Code 2.1.260+ diagnoses",
-      "each miss (tools changed, system prompt changed, idle past the TTL...) and tells",
-      "the status line; `context-doctor install --statusline` records it for this report.",
+      "Why, in Claude Code's words: nothing recorded yet. Claude Code diagnoses each miss",
+      "(tools changed, system prompt changed, idle past the TTL...) and tells the status",
+      "line (2.1.260+) and, from 2.1.333, the plugin's mod in the Desktop app and VS Code;",
+      "`context-doctor install --statusline` or the plugin records it from then on.",
     ];
   }
   const out = [
@@ -1015,7 +1102,7 @@ export function renderCacheMisses(r: CacheMissReport, limitLines?: string[]): st
     if (late.length) out.push("", ...late);
     if (r.diagnosed.misses > 0) out.push("", ...renderDiagnosed(r.diagnosed));
     const cold = renderColdReturns(r.coldReturns);
-    if (cold.length) out.push("", ...cold);
+    if (cold.length) out.push("", ...cold, ...keepaliveNote(r.keepalive));
     return out.join("\n");
   }
   const share = r.cacheWriteUsd > 0 ? ` (${Math.round((r.extraUsd / r.cacheWriteUsd) * 100)}% of your ${money(r.cacheWriteUsd)} of cache writes)` : "";
@@ -1036,8 +1123,14 @@ export function renderCacheMisses(r: CacheMissReport, limitLines?: string[]): st
     out.push(`  ${b.bucket.padEnd(24)} ${`${b.misses}/${b.eligible}`.padStart(14)} ${pct(b.rate).padStart(7)} ${money(b.extraUsd).padStart(9)}`);
   }
   const causes = Object.entries(r.causes).filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1]);
+  const stated = r.stated ?? [];
+  const named = stated.reduce((n, g) => n + g.misses, 0);
+  if (named) {
+    out.push("", `Cause in Claude Code's own words, for ${named} of ${r.misses} (logged by the status line or the plugin's mod):`);
+    for (const g of stated) out.push(`  ${String(g.misses).padStart(5)}  ${g.label.padEnd(44)} ${money(g.extraUsd).padStart(9)}`);
+  }
   if (causes.length) {
-    out.push("", "Cause, where the transcript shows one:");
+    out.push("", named ? `Cause of the other ${r.misses - named}, inferred from the transcript (Claude Code logged none for them):` : "Cause, where the transcript shows one:");
     for (const [c, n] of causes) out.push(`  ${String(n).padStart(5)}  ${c}`);
     if (r.causes["nothing visible"] > 0) {
       out.push(
@@ -1079,7 +1172,7 @@ export function renderCacheMisses(r: CacheMissReport, limitLines?: string[]): st
     out.push("", "Costliest:");
     for (const m of r.largest.slice(0, 5)) {
       const file = m.path.split(/[\\/]/).pop()?.slice(0, 12) ?? "";
-      out.push(`  ${m.at.slice(0, 16).replace("T", " ")}  ${m.model.slice(0, 18).padEnd(18)} ~${formatTokens(m.contextTokens).padStart(5)} ctx, ${m.gapSeconds}s gap, ${m.cause}${m.extraUsd !== undefined ? `, ${money(m.extraUsd)}` : ""}  ${file}`);
+      out.push(`  ${m.at.slice(0, 16).replace("T", " ")}  ${m.model.slice(0, 18).padEnd(18)} ~${formatTokens(m.contextTokens).padStart(5)} ctx, ${m.gapSeconds}s gap, ${m.stated ? `${statedLabel(m.stated)} (Claude Code)` : m.cause}${m.extraUsd !== undefined ? `, ${money(m.extraUsd)}` : ""}  ${file}`);
     }
   }
   out.push(
@@ -1091,6 +1184,15 @@ export function renderCacheMisses(r: CacheMissReport, limitLines?: string[]): st
     "shows that price before a /model switch."
   );
   const cold = renderColdReturns(r.coldReturns);
-  if (cold.length) out.push("", ...cold);
+  if (cold.length) out.push("", ...cold, ...keepaliveNote(r.keepalive));
   return out.join("\n");
+}
+
+/** Under the cold returns: Claude Code renews the cache itself on this account, so keep-warm stands down there. */
+export function keepaliveNote(k: CacheKeepalive | undefined): string[] {
+  if (!k?.on) return [];
+  return wrap(
+    `Claude Code keeps a 1-hour cache warm by itself on your account (its own keepalive, on for you: it renews the cache for ${k.activityMinutes} minutes after your last message, then the cache lasts its hour). /context-doctor-keep-warm stands down there; it still runs on a 5-minute cache (an API key, usage credits). The figures above replay your history as it went.`,
+    76,
+  );
 }

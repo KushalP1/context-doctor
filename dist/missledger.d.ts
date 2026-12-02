@@ -11,8 +11,17 @@
  * The status line appends one line per new miss (a `last_miss_at` this
  * session has not logged yet) to ~/.claude/.context-doctor-misses.jsonl:
  * when, the session, the causes, and the session's running miss count and
- * re-cached tokens, from which a report takes each miss's share. Misses are
- * rare (a few a day), so the file stays small; it is byte-capped anyway.
+ * re-cached tokens, from which a report takes each miss's share, and the
+ * session's misses per cause so far (`miss_causes`), which splits two misses
+ * seen between two status line runs by their own causes. Misses are rare (a
+ * few a day), so the file stays small; it is byte-capped anyway.
+ *
+ * Where the status line never runs (the Desktop app, VS Code), the plugin's
+ * mod writes the same lines from Claude Code 2.1.333's `promptCache`
+ * (`recordModMiss`, marked `src: "mod"`): it has the newest miss's causes but
+ * no miss count or time, so a new miss is a re-write the transcript shows
+ * since the last line (rewritesInTranscript). A session the status line also
+ * logged (the terminal) is counted from the status line's lines alone.
  * Never throws: the status line must stay silent.
  */
 /** Beside the limits log: ~/.claude/.context-doctor-misses.jsonl. */
@@ -34,6 +43,37 @@ export declare const MISS_CAUSES: Record<string, {
  * log's tail. Returns 1 when a line was written.
  */
 export declare function recordMiss(pc: unknown, sessionId: unknown, model: unknown, now?: number, path?: string): number;
+/** A request the transcript shows writing most of the context again (rewritesInTranscript). */
+export interface Rewrite {
+    /** The request's time, ms. */
+    at: number;
+    /** Tokens it wrote to the cache. */
+    write: number;
+}
+/**
+ * The mod's line for the session's newest miss, from Claude Code's
+ * `promptCache` (2.1.333+: `lastMissCauses`, `ttl`) and the transcript's
+ * re-writes. A miss is new when the transcript shows a re-write after the
+ * session's last mod line; when there are several, the newest takes Claude
+ * Code's causes and the others count as not seen (as two misses between two
+ * status line runs do). With no line yet for the session only the newest
+ * re-write counts: the earlier ones may predate the causes Claude Code holds.
+ * Nothing when Claude Code named no miss yet, or the status line logs this
+ * session. Returns 1 when a line was written.
+ */
+export declare function recordModMiss(pc: unknown, sessionId: unknown, model: unknown, rewrites: Rewrite[], now?: number, path?: string): number;
+/** One miss Claude Code named the cause of, as the log holds it. */
+export interface StatedMiss {
+    /** Claude Code's session id. */
+    s: string;
+    /** When, ms (the status line's `last_miss_at`, or the mod's re-write). */
+    at: number;
+    causes: string[];
+    /** "mod" when the mod wrote it. */
+    src?: string;
+}
+/** The misses since `since` whose cause Claude Code named, for `cache-misses` to match with the transcript's. */
+export declare function statedMisses(since?: number, path?: string): StatedMiss[];
 export interface DiagnosedCause {
     cause: string;
     label: string;

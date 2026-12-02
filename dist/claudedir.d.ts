@@ -36,5 +36,26 @@ export interface ExtraUsage {
     disabledReason?: string | null;
 }
 export declare function readExtraUsage(home?: string, env?: NodeJS.ProcessEnv): ExtraUsage | undefined;
+/**
+ * Claude Code's own prompt-cache keepalive (`cache_touch`, anthropics/claude-code
+ * #112940), read from the 2.1.311 and 2.1.334 binaries: while a subscriber's
+ * main conversation writes the 1-hour cache, Claude Code renews it with a
+ * small `/v1/messages/cache_touch` request every `touchIntervalSeconds` (30 by
+ * default) for `activityWindowMinutes` (60) after the last activity, so the
+ * cache outlives a pause by that much plus its hour. It is on only when the
+ * account's server flag `tengu_sequential_cloud` is an object (Claude Code
+ * caches its flags in `~/.claude.json` under `cachedGrowthBookFeatures`; false
+ * or absent is off), never on a 5-minute cache (an API key, usage credits),
+ * and an organization's policy (`allow_cache_keepalive`, denied under HIPAA)
+ * can still refuse it, which this file does not show. Undefined when the
+ * flag is not there (an older Claude Code, never signed in).
+ */
+export interface CacheKeepalive {
+    on: boolean;
+    /** Minutes after the last activity it keeps renewing (`activityWindowMinutes`). */
+    activityMinutes: number;
+    touchSeconds: number;
+}
+export declare function readCacheKeepalive(home?: string, env?: NodeJS.ProcessEnv): CacheKeepalive | undefined;
 /** A path for messages: the home folder as `~`. */
 export declare function tilde(p: string): string;

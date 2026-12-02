@@ -11,7 +11,8 @@
  * `command.run`, `ui.render`; from 2.1.325's, for the usage pane,
  * `$.agent.list`, `$.session.usage`, the `Svg` element, a pane's `placement`
  * and `bodyColumns`, and `ui.close`; from 2.1.329's, `tool.describe` with
- * its `mcpServer` and an answer's `isDeferred`. A subset, structurally compatible: no
- * runtime code.
+ * its `mcpServer` and an answer's `isDeferred`; from the 2.1.334 binary,
+ * `promptCache` on `session.measure` and `$.session.usage()` (2.1.333+). A
+ * subset, structurally compatible: no runtime code.
  */
 export {};

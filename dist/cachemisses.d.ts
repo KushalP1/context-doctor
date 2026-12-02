@@ -33,9 +33,17 @@
  * wake-ups (anthropics/claude-code#104736). Three or more in a row in one
  * session, at the same interval (within 90 s or 2%), are named as a loop,
  * with the interval that keeps the cache warm.
+ *
+ * Each miss takes Claude Code's own cause where it named one (ROADMAP K4):
+ * the status line logs `prompt_cache.last_miss_cause` (2.1.260+) and the
+ * plugin's mod `promptCache.lastMissCauses` (2.1.333+) to the miss log
+ * (missledger.ts); a miss in the same session within a few minutes of a
+ * logged one is that miss. The rest keep the cause read from the transcript,
+ * and the report says which is which.
  */
 import { type Extractor } from "./scan.js";
-import { type DiagnosedMisses } from "./missledger.js";
+import { type DiagnosedMisses, type Rewrite, type StatedMiss } from "./missledger.js";
+import { type CacheKeepalive } from "./claudedir.js";
 import { type ColdReturnReport } from "./coldreturns.js";
 export type MissCause = "model switch" | "context edited" | "after an API error" | "over 20 new blocks" | "nothing visible";
 export interface CacheMiss {
@@ -51,6 +59,8 @@ export interface CacheMiss {
     readShare: number;
     gapSeconds: number;
     cause: MissCause;
+    /** Claude Code's own causes for this miss, from the miss log, when it named them (`cause` is then the transcript's guess, unused). */
+    stated?: string[];
     /** Above the cache-read price; undefined when the model has no known price. */
     extraUsd?: number;
 }
@@ -96,7 +106,17 @@ export interface CacheMissReport {
     bySize: Array<{
         bucket: string;
     } & MissStats>;
+    /** The transcript's cause of each miss Claude Code did not name a cause for (all of them when the miss log has none). */
     causes: Record<MissCause, number>;
+    /** The misses Claude Code named a cause for (status line or mod), by those causes; absent when none matched. */
+    stated?: Array<{
+        causes: string[];
+        label: string;
+        misses: number;
+        extraUsd: number;
+    }>;
+    /** Claude Code's own keepalive for this account (claudedir.ts), when its flag is cached. */
+    keepalive?: CacheKeepalive;
     /** Advice the data supports (model versions with fewer misses, context size), possibly none. */
     recommendations: string[];
     /** The costliest misses. */
@@ -176,6 +196,23 @@ export declare const MISS_ROWS: Extractor<{
     lastId?: string;
     user: boolean;
 }>;
+/**
+ * The requests in one transcript that wrote most of the context again, by the
+ * miss definition above but at any gap (Claude Code's own count includes a
+ * cache gone cold after a pause): the previous main-chain request over 20k
+ * tokens, no compaction or context edit between (Claude Code calls those
+ * expected rebuilds), and over 60% of that context written. For the mod's
+ * miss log (recordModMiss), which knows the cause but not the time.
+ */
+export declare function rewritesInTranscript(path: string): Rewrite[];
+/**
+ * Give each miss Claude Code's causes where the miss log has a line for it:
+ * the same session (the transcript's file name), the nearest logged time
+ * within the window above, each line used once. Returns how many matched.
+ */
+export declare function attachStated(misses: CacheMiss[], stated: StatedMiss[]): number;
+/** Claude Code's causes in words: "tool definitions changed + model changed". */
+export declare function statedLabel(causes: string[]): string;
 /** Misses in one transcript; `since` drops requests before it. */
 /** What `onRequest` is told about each main-chain request in the period. */
 export interface RequestInfo {
@@ -314,4 +351,6 @@ export declare function cacheMissesLine(r: CacheMissReport): string[];
 /** Claude Code's own diagnosis, or how to start recording it. */
 export declare function renderDiagnosed(d: DiagnosedMisses): string[];
 export declare function renderCacheMisses(r: CacheMissReport, limitLines?: string[]): string;
+/** Under the cold returns: Claude Code renews the cache itself on this account, so keep-warm stands down there. */
+export declare function keepaliveNote(k: CacheKeepalive | undefined): string[];
 export {};

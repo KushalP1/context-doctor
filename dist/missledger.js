@@ -11,8 +11,17 @@
  * The status line appends one line per new miss (a `last_miss_at` this
  * session has not logged yet) to ~/.claude/.context-doctor-misses.jsonl:
  * when, the session, the causes, and the session's running miss count and
- * re-cached tokens, from which a report takes each miss's share. Misses are
- * rare (a few a day), so the file stays small; it is byte-capped anyway.
+ * re-cached tokens, from which a report takes each miss's share, and the
+ * session's misses per cause so far (`miss_causes`), which splits two misses
+ * seen between two status line runs by their own causes. Misses are rare (a
+ * few a day), so the file stays small; it is byte-capped anyway.
+ *
+ * Where the status line never runs (the Desktop app, VS Code), the plugin's
+ * mod writes the same lines from Claude Code 2.1.333's `promptCache`
+ * (`recordModMiss`, marked `src: "mod"`): it has the newest miss's causes but
+ * no miss count or time, so a new miss is a re-write the transcript shows
+ * since the last line (rewritesInTranscript). A session the status line also
+ * logged (the terminal) is counted from the status line's lines alone.
  * Never throws: the status line must stay silent.
  */
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, statSync, writeFileSync } from "node:fs";
@@ -82,7 +91,32 @@ function parseLine(line) {
         return undefined;
     if (!Array.isArray(e.causes))
         return undefined;
-    return { ...e, causes: e.causes.filter((c) => typeof c === "string" && CAUSE_NAME.test(c)), n: num(e.n) ?? 0, tok: num(e.tok) ?? 0 };
+    return { ...e, causes: e.causes.filter((c) => typeof c === "string" && CAUSE_NAME.test(c)), n: num(e.n) ?? 0, tok: num(e.tok) ?? 0, mc: causeCounts(e.mc), src: typeof e.src === "string" ? e.src.slice(0, 10) : undefined };
+}
+/** `miss_causes` cleaned: known-shaped names, counts of 1 or more; undefined when none. */
+function causeCounts(v) {
+    if (!v || typeof v !== "object" || Array.isArray(v))
+        return undefined;
+    const out = {};
+    for (const [k, n] of Object.entries(v).slice(0, 24)) {
+        const c = num(n);
+        if (CAUSE_NAME.test(k) && c !== undefined && c >= 1)
+            out[k] = Math.round(c);
+    }
+    return Object.keys(out).length ? out : undefined;
+}
+/** Append a line, rotating the log past its cap. */
+function appendLine(path, line) {
+    if (existsSync(path)) {
+        if (statSync(path).size > MISS_LOG_ROTATE_AT) {
+            const text = tail(path, MISS_LOG_KEEP);
+            writeFileSync(path, text.slice(text.indexOf("\n") + 1));
+        }
+    }
+    else {
+        mkdirSync(dirname(path), { recursive: true });
+    }
+    appendFileSync(path, JSON.stringify(line) + "\n");
 }
 /**
  * Append the session's newest miss when it is not in the log yet. `pc` is
@@ -115,23 +149,17 @@ export function recordMiss(pc, sessionId, model, now = Date.now(), path = missLo
         ...(num(cause?.tools_added) ? { added: num(cause.tools_added) } : {}),
         ...(num(cause?.tools_removed) ? { removed: num(cause.tools_removed) } : {}),
         ...(num(cause?.system_char_delta) ? { delta: num(cause.system_char_delta) } : {}),
+        ...(causeCounts(p.miss_causes) ? { mc: causeCounts(p.miss_causes) } : {}),
     };
     try {
         if (existsSync(path)) {
             for (const l of tail(path, 64 * 1024).split("\n")) {
                 const e = parseLine(l);
-                if (e && e.s === s && e.at === line.at)
+                if (e && e.s === s && e.at === line.at && e.src === undefined)
                     return 0;
             }
-            if (statSync(path).size > MISS_LOG_ROTATE_AT) {
-                const text = tail(path, MISS_LOG_KEEP);
-                writeFileSync(path, text.slice(text.indexOf("\n") + 1));
-            }
         }
-        else {
-            mkdirSync(dirname(path), { recursive: true });
-        }
-        appendFileSync(path, JSON.stringify(line) + "\n");
+        appendLine(path, line);
         return 1;
     }
     catch {
@@ -139,32 +167,102 @@ export function recordMiss(pc, sessionId, model, now = Date.now(), path = missLo
     }
 }
 /**
- * The log since `since`, grouped by cause. A miss's tokens are the growth of
- * its session's running total since the session's previous line (the first
- * line of a session counts its whole total: the log may start mid-session).
+ * The mod's line for the session's newest miss, from Claude Code's
+ * `promptCache` (2.1.333+: `lastMissCauses`, `ttl`) and the transcript's
+ * re-writes. A miss is new when the transcript shows a re-write after the
+ * session's last mod line; when there are several, the newest takes Claude
+ * Code's causes and the others count as not seen (as two misses between two
+ * status line runs do). With no line yet for the session only the newest
+ * re-write counts: the earlier ones may predate the causes Claude Code holds.
+ * Nothing when Claude Code named no miss yet, or the status line logs this
+ * session. Returns 1 when a line was written.
  */
-export function diagnosedMisses(since = 0, path = missLogPath()) {
-    const empty = { misses: 0, sessions: 0, tokens: 0, extraUsd: 0, byCause: [] };
+export function recordModMiss(pc, sessionId, model, rewrites, now = Date.now(), path = missLogPath()) {
+    if (!pc || typeof pc !== "object" || typeof sessionId !== "string" || !sessionId)
+        return 0;
+    const p = pc;
+    const causes = Array.isArray(p.lastMissCauses) ? p.lastMissCauses.filter((c) => typeof c === "string" && CAUSE_NAME.test(c)).slice(0, 8) : [];
+    if (!causes.length || !rewrites.length)
+        return 0;
+    const s = sessionId.slice(0, 64);
+    try {
+        let lastMod;
+        if (existsSync(path)) {
+            for (const l of tail(path, 64 * 1024).split("\n")) {
+                const e = parseLine(l);
+                if (!e || e.s !== s)
+                    continue;
+                // The status line logs this session (the terminal): its lines are Claude Code's own count.
+                if (e.src === undefined)
+                    return 0;
+                if (!lastMod || e.at >= lastMod.at)
+                    lastMod = e;
+            }
+        }
+        const sorted = [...rewrites].filter((r) => Number.isFinite(r.at) && r.write > 0).sort((a, b) => a.at - b.at);
+        const fresh = lastMod ? sorted.filter((r) => Math.floor(r.at / 1000) > lastMod.at) : sorted.slice(-1);
+        if (!fresh.length)
+            return 0;
+        const newest = fresh[fresh.length - 1];
+        appendLine(path, {
+            ts: now,
+            s,
+            at: Math.floor(newest.at / 1000),
+            causes,
+            n: (lastMod?.n ?? 0) + fresh.length,
+            tok: (lastMod?.tok ?? 0) + fresh.reduce((t, r) => t + Math.round(r.write), 0),
+            ...(typeof model === "string" && model ? { m: model.slice(0, 60) } : {}),
+            ...(p.ttl === "5m" || p.ttl === "1h" ? { ttl: p.ttl } : {}),
+            src: "mod",
+        });
+        return 1;
+    }
+    catch {
+        return 0;
+    }
+}
+/** Each line of the log once: a race between two status lines dropped, a session's mod lines dropped where the status line logged it too. */
+function readLines(path) {
     if (!existsSync(path))
-        return empty;
+        return [];
     let text;
     try {
         text = readFileSync(path, "utf8");
     }
     catch {
-        return empty;
+        return [];
     }
     const lines = text.split("\n").map(parseLine).filter((l) => !!l).sort((a, b) => a.at - b.at || a.ts - b.ts);
-    const last = new Map();
+    const statusLine = new Set(lines.filter((l) => l.src === undefined).map((l) => l.s));
     const seen = new Set();
+    return lines.filter((l) => {
+        if (l.src !== undefined && statusLine.has(l.s))
+            return false;
+        const id = `${l.s}\u0000${l.at}`;
+        if (seen.has(id))
+            return false; // two parallel status lines raced
+        seen.add(id);
+        return true;
+    });
+}
+/** The misses since `since` whose cause Claude Code named, for `cache-misses` to match with the transcript's. */
+export function statedMisses(since = 0, path = missLogPath()) {
+    return readLines(path)
+        .filter((l) => l.at * 1000 >= since)
+        .map((l) => ({ s: l.s, at: l.at * 1000, causes: l.causes, ...(l.src ? { src: l.src } : {}) }));
+}
+/**
+ * The log since `since`, grouped by cause. A miss's tokens are the growth of
+ * its session's running total since the session's previous line (the first
+ * line of a session counts its whole total: the log may start mid-session).
+ */
+export function diagnosedMisses(since = 0, path = missLogPath()) {
+    const lines = readLines(path);
+    const last = new Map();
     const causes = new Map();
     const sessions = new Set();
     let misses = 0, tokens = 0, extraUsd = 0, from;
     for (const l of lines) {
-        const id = `${l.s}\u0000${l.at}`;
-        if (seen.has(id))
-            continue; // two parallel status lines raced
-        seen.add(id);
         const prev = last.get(l.s);
         last.set(l.s, l);
         if (l.at * 1000 < since)
@@ -191,10 +289,19 @@ export function diagnosedMisses(since = 0, path = missLogPath()) {
             g.tokens += t;
             g.extraUsd += t * perToken;
         };
-        for (const c of l.causes)
-            add(c, 1, tok / k);
-        if (k > 1)
-            add(UNSEEN, k - 1, (tok * (k - 1)) / k);
+        // Several misses between two runs, and Claude Code's per-cause counts on both lines (or
+        // on a session's first): each cause takes the misses its count rose by.
+        const rose = k > 1 && l.mc && (!prev || prev.mc) ? Object.entries(l.mc).map(([c, n]) => [c, n - (prev?.mc?.[c] ?? 0)]).filter(([, d]) => d > 0) : [];
+        if (rose.length && rose.reduce((t, [, d]) => t + d, 0) >= k) {
+            for (const [c, d] of rose)
+                add(c, d, (tok * d) / k);
+        }
+        else {
+            for (const c of l.causes)
+                add(c, 1, tok / k);
+            if (k > 1)
+                add(UNSEEN, k - 1, (tok * (k - 1)) / k);
+        }
     }
     return { misses, sessions: sessions.size, tokens, extraUsd, from, byCause: [...causes.values()].sort((a, b) => b.tokens - a.tokens || b.misses - a.misses) };
 }

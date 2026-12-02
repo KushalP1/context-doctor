@@ -22,6 +22,20 @@ export interface BandData {
     /** When that reply was written, ms, and how long the cache it left lives. */
     lastReplyAt?: number;
     ttlMs?: number;
+    /**
+     * Claude Code's own word on when the cache goes cold, ms (`promptCache.expiresAt`,
+     * 2.1.333+): used instead of `lastReplyAt + ttlMs` when there. `ttlMs` is then
+     * Claude Code's `ttl` too. Absent on older versions: the transcript's guess.
+     */
+    expiresAt?: number;
+    /**
+     * Claude Code renews this account's 1-hour cache by itself (claudedir.ts,
+     * readCacheKeepalive): for `minutes` after the last activity. Keep-warm stands
+     * down while it does. Absent when the flag is off or not cached.
+     */
+    keepalive?: {
+        minutes: number;
+    };
     /** Past the cache's lifetime by this much, a return counts as cold (coldresume.ts). */
     coldMarginMs?: number;
     /** What the next message pays to write the context again once the cache is cold. */
@@ -64,6 +78,12 @@ export declare function duration(ms: number): string;
 export declare function passedThreshold(usd: number | undefined, thresholds: number[]): number | undefined;
 /** The session's price as the band says it, with Claude Code's own figure beside ours when both are known. */
 export declare function priceText(d: Pick<BandData, "usd" | "ccUsd">): string | undefined;
+/**
+ * When the cache goes cold: Claude Code's own `expiresAt` when it said one
+ * (2.1.333+), else the transcript's last reply plus the lifetime it wrote.
+ * Undefined when neither is known.
+ */
+export declare function cacheExpiry(d: Pick<BandData, "expiresAt" | "lastReplyAt" | "ttlMs"> | undefined): number | undefined;
 export interface BandOptions {
     /** Keys the person hid this session. */
     hidden?: ReadonlySet<string>;
@@ -160,6 +180,10 @@ export declare function outcome(stdout: string, stderr: string, exitCode: number
  * On the author's 30 days (2026-11-15) a 2-hour cap would have sent 918
  * pings ($87) and kept 56 of 183 cold returns warm ($275 of re-writes): $188
  * net. `cache-misses` prices it on your own history.
+ *
+ * It stands down when Claude Code keeps the cache warm by itself (its own
+ * keepalive, `BandData.keepalive`, on a 1-hour cache): it refuses to start,
+ * and one already running stops, saying why.
  */
 export declare const KEEP_WARM_COMMAND = "context-doctor-keep-warm";
 export declare const KEEP_WARM_MAX_HOURS = 8;
@@ -206,6 +230,14 @@ export declare function keepWarmTestEvery(raw: string | undefined): number | und
 export declare const pingEvery: (ttlMs: number) => number;
 /** What a ping should cost: one read of the context (the band's per-message figure), and a little more for the prompt and reply. */
 export declare function pingEstimateUsd(d: BandData): number | undefined;
+/**
+ * Claude Code keeps this cache warm by itself: its keepalive is on for the
+ * account and the session writes the 1-hour cache (it never runs on a
+ * 5-minute one: an API key, usage credits).
+ */
+export declare function claudeKeepsWarm(d: BandData | undefined): boolean;
+/** Keep-warm standing down, in plain words. */
+export declare function standDownText(d: BandData): string;
 /** Why keeping warm cannot start now, or undefined when it can. */
 export declare function keepWarmRefusal(d: BandData | undefined, now: number): string | undefined;
 export type KeepWarmStep = {
@@ -413,7 +445,9 @@ export interface UsageViewInput {
  * expires. The clock is the transcript's last reply (`lastReplyAt`), or
  * keep-warm's last ping when later, plus the lifetime that reply wrote
  * (`ttlMs`: an hour when its `usage.cache_creation.ephemeral_1h_input_tokens`
- * is above 0, else 5 minutes; coldresume.ts). The prices are `mod measure`'s
+ * is above 0, else 5 minutes; coldresume.ts). From Claude Code 2.1.333 its
+ * own `promptCache.expiresAt` and `ttl` replace that guess (cacheExpiry), a
+ * later ping still counting. The prices are `mod measure`'s
  * (a cache read of the context now, a write of it after), scaled to Claude
  * Code's own context figure when it has one. Shown only in the pane, which
  * the person opens: never the band.

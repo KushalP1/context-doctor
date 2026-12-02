@@ -11,18 +11,32 @@
  * `command.run`, `ui.render`; from 2.1.325's, for the usage pane,
  * `$.agent.list`, `$.session.usage`, the `Svg` element, a pane's `placement`
  * and `bodyColumns`, and `ui.close`; from 2.1.329's, `tool.describe` with
- * its `mcpServer` and an answer's `isDeferred`. A subset, structurally compatible: no
- * runtime code.
+ * its `mcpServer` and an answer's `isDeferred`; from the 2.1.334 binary,
+ * `promptCache` on `session.measure` and `$.session.usage()` (2.1.333+). A
+ * subset, structurally compatible: no runtime code.
  */
 
 export type Surface = "terminal" | "desktop" | "vscode" | "mobile";
 
 export interface RateLimit { kind: string; percentUsed: number; resetsAt?: string }
 
+/**
+ * Claude Code's own prompt-cache state (2.1.333+, read from the 2.1.334
+ * binary): `isWarm`, `expiresAt` (epoch ms; absent when the last reply
+ * reported no cache tokens), the `ttl` the last request wrote ("5m" or
+ * "1h"), `lastMissCauses` (the newest miss's causes, Claude Code's closed set:
+ * tools_changed, model_changed, ttl_expired_1h...; absent before any miss) and
+ * `recacheTokens` (what the next request re-writes if the cache is cold by
+ * then). Absent before the session's first reply, and on older versions.
+ */
+export interface PromptCacheState { isWarm: boolean; expiresAt?: number; ttl: string; lastMissCauses?: string[]; recacheTokens?: number }
+
 export interface MeasureEvent {
   context: { tokens?: number; window: number; percent?: number };
   rateLimits: RateLimit[];
   cost?: { usd: number };
+  /** 2.1.333+: "promptCache" is in `changed` when it moved. */
+  promptCache?: PromptCacheState;
   changed: string[];
 }
 
@@ -47,7 +61,7 @@ export type ForkResult =
 export interface AgentInfo { id: string; type: string; description: string; status: string; name?: string; parentId?: string; teammateId?: string }
 
 /** `$.session.usage()`: Claude Code's own figures, as `session.measure` pushes them. */
-export interface SessionUsage { startedAt: number; context: MeasureEvent["context"]; rateLimits: RateLimit[]; cost?: { usd: number } }
+export interface SessionUsage { startedAt: number; context: MeasureEvent["context"]; rateLimits: RateLimit[]; cost?: { usd: number }; promptCache?: PromptCacheState }
 
 export interface Engine {
   plugin: { name: string; root: string };

@@ -62,6 +62,22 @@ export function readExtraUsage(home, env = process.env) {
         return undefined;
     }
 }
+export function readCacheKeepalive(home, env = process.env) {
+    try {
+        const j = JSON.parse(readFileSync(claudeJsonPath(home, env), "utf8"));
+        const f = j?.cachedGrowthBookFeatures;
+        if (!f || typeof f !== "object" || !("tengu_sequential_cloud" in f))
+            return undefined;
+        const v = f.tengu_sequential_cloud;
+        const n = (x, lo, hi, d) => (typeof x === "number" && Number.isFinite(x) && x >= lo && x <= hi ? x : d);
+        if (!v || typeof v !== "object" || Array.isArray(v))
+            return { on: false, activityMinutes: 60, touchSeconds: 30 };
+        return { on: v.enabled !== false, activityMinutes: n(v.activityWindowMinutes, 1, 1440, 60), touchSeconds: n(v.touchIntervalSeconds, 10, 120, 30) };
+    }
+    catch {
+        return undefined;
+    }
+}
 /** A path for messages: the home folder as `~`. */
 export function tilde(p) {
     const h = homedir();

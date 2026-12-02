@@ -21,12 +21,20 @@
  *  - appends the MCP servers the mod's `tool.describe` saw this session
  *    (their type, tool count, whether already behind tool search), when
  *    they changed, to the tools ledger (apptools.ts), for `fix` and `doctor`;
+ *  - from Claude Code 2.1.333, `promptCache` (warm or not, `expiresAt`,
+ *    `ttl`, the last miss's causes): each new miss goes to the miss log
+ *    with Claude Code's cause (missledger.ts, recordModMiss), the status
+ *    line's log, for `cache-misses`; the band's clock takes its `expiresAt`
+ *    and `ttl` over the transcript's guess. Older versions send none and
+ *    nothing changes;
  *  - prints what the band needs, as JSON: the cache clock read from the
- *    transcript's tail (coldresume.ts), the re-write's price, the price.
+ *    transcript's tail (coldresume.ts), the re-write's price, the price,
+ *    and whether Claude Code keeps the cache warm by itself (its own
+ *    keepalive, claudedir.ts), which keep-warm stands down for.
  *
  * Silent like the status line: anything unreadable prints `{}` and exits 0.
  * Off: CONTEXT_DOCTOR_NO_LIMITS_LOG=1 (the limits), CONTEXT_DOCTOR_NO_COST_LOG=1
- * (the cost ledger).
+ * (the cost ledger), CONTEXT_DOCTOR_NO_MISS_LOG=1 (the miss log, as for the status line).
  */
 
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, statSync, writeFileSync } from "node:fs";
@@ -40,6 +48,9 @@ import { AFTER_COMPACT_TOKENS, autoCompactsAt, COLD_MARGIN_MS, COLD_MIN_TOKENS, 
 import { rateCard, ratesAt } from "./pricing.js";
 import type { BandData } from "./mod/logic.js";
 import { recordToolServers } from "./apptools.js";
+import { recordModMiss } from "./missledger.js";
+import { rewritesInTranscript } from "./cachemisses.js";
+import { readCacheKeepalive } from "./claudedir.js";
 
 /** What the mod sends: `session.measure`'s input, and who the session is. All optional. */
 export interface ModMeasureInput {
@@ -53,6 +64,21 @@ export interface ModMeasureInput {
   surface?: unknown;
   /** The MCP servers `tool.describe` showed the mod this session, when they changed since it last sent them (apptools.ts). */
   tools?: unknown;
+  /** Claude Code's `promptCache` (2.1.333+): `isWarm`, `expiresAt` (ms), `ttl`, `lastMissCauses`, `recacheTokens`. */
+  promptCache?: unknown;
+}
+
+/** Claude Code's `promptCache`, checked: what the band and the miss log read of it. Undefined when absent or not that shape. */
+export function promptCacheOf(v: unknown, now = Date.now()): { isWarm: boolean; expiresAt?: number; ttlMs?: number; lastMissCauses?: string[] } | undefined {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return undefined;
+  const p = v as Record<string, unknown>;
+  if (typeof p.isWarm !== "boolean") return undefined;
+  const e = p.expiresAt;
+  // Epoch ms within a day back and two hours ahead: seconds, or a nonsense figure, are no expiry.
+  const expiresAt = typeof e === "number" && Number.isFinite(e) && e > now - 86_400_000 && e <= now + 2 * 3_600_000 ? e : undefined;
+  const ttlMs = p.ttl === "1h" ? 3_600_000 : p.ttl === "5m" ? 300_000 : undefined;
+  const causes = Array.isArray(p.lastMissCauses) ? p.lastMissCauses.filter((c): c is string => typeof c === "string" && /^[a-z0-9_]{1,40}$/.test(c)).slice(0, 8) : [];
+  return { isWarm: p.isWarm, ...(expiresAt !== undefined ? { expiresAt } : {}), ...(ttlMs !== undefined ? { ttlMs } : {}), ...(causes.length ? { lastMissCauses: causes } : {}) };
 }
 
 /**
@@ -282,8 +308,17 @@ export function modMeasure(input: ModMeasureInput, now = Date.now(), env: NodeJS
   try {
     if (sid && input?.tools !== undefined && env.CONTEXT_DOCTOR_NO_COST_LOG !== "1") recordToolServers({ ts: now, sid, ...(typeof input.surface === "string" ? { surface: input.surface } : {}), servers: input.tools });
   } catch { /* the rest still runs */ }
+  try {
+    const k = readCacheKeepalive();
+    if (k?.on) out.keepalive = { minutes: k.activityMinutes };
+  } catch { /* the rest still runs */ }
+  const pc = promptCacheOf(input?.promptCache, now);
   const transcript = findTranscript(sid, typeof input?.cwd === "string" ? input.cwd : undefined);
   if (!sid || !transcript) return out;
+  try {
+    // A new miss Claude Code named the cause of: into the status line's miss log.
+    if (pc?.lastMissCauses && env.CONTEXT_DOCTOR_NO_MISS_LOG !== "1") recordModMiss(input.promptCache, sid, typeof input.model === "string" ? input.model : undefined, rewritesInTranscript(transcript), now);
+  } catch { /* the rest still runs */ }
   try {
     const t = sessionTotal({ sessionId: sid, transcript }, now);
     saveIfWorthIt(t);
@@ -309,6 +344,11 @@ export function modMeasure(input: ModMeasureInput, now = Date.now(), env: NodeJS
       if (auto !== undefined) out.autoCompactAt = auto;
     }
   } catch { /* no clock: the band shows the price alone */ }
+  // Claude Code's own clock over the transcript's guess (2.1.333+), once the transcript gave the context.
+  if (pc && out.tokens !== undefined) {
+    if (pc.ttlMs !== undefined) out.ttlMs = pc.ttlMs;
+    if (pc.expiresAt !== undefined) out.expiresAt = pc.expiresAt;
+  }
   return out;
 }
 
