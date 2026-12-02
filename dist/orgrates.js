@@ -9,11 +9,26 @@
  * (code.claude.com/docs/en/settings-reference#modelpricing, read 2026-11-10):
  *  - `multiplier`: a number greater than 0 and at most 10, applied to every
  *    cost Claude Code computes, a row's included. Anything else is ignored.
- *  - `overrides`: model id to `{ input, output, cacheRead, cacheWrite }`, USD
- *    per million tokens, all four required, each 0 to 10000; a row missing
- *    one is ignored. `cacheWrite` prices 5-minute and 1-hour writes alike. A
- *    row is charged as written: no fast-mode or US-only surcharge, no
- *    long-prompt tier. Web searches keep their list fee.
+ *  - `overrides`: model id to a row of rates, USD per million tokens, each 0
+ *    to 10000. Read again from the 2.1.334 binary (2026-12-02): `input`,
+ *    `output` and `cacheRead` required; `cacheWrite5m` and `cacheWrite1h`
+ *    price 5-minute and 1-hour writes, and the older `cacheWrite` is the
+ *    price for whichever of those two is not set ("set cacheWrite5m and
+ *    cacheWrite1h, or cacheWrite as the price for whichever of them is not
+ *    set"). A row that leaves a write lifetime without a price, or any rate
+ *    out of range, is ignored: Claude Code skips it. An optional
+ *    `longPrompt` (`abovePromptTokens`, a positive whole number, and all
+ *    five rates: input, output, cacheRead, cacheWrite5m, cacheWrite1h; no
+ *    `cacheWrite` fallback there) prices a request whose prompt (input,
+ *    cache reads and cache writes) is over `abovePromptTokens`, the whole
+ *    request at those rates; a malformed one fails the row. A row is
+ *    otherwise charged as written: no fast-mode or US-only surcharge. Web
+ *    searches keep their list fee. Rows written for older versions (all
+ *    four of input, output, cacheRead, cacheWrite) price as before.
+ *    A Claude Code gateway's `pricing.overrides` (`cache_write_5m`,
+ *    `cache_write_1h`, `cache_write`, `long_prompt`) reach Claude Code as
+ *    rows of this shape: `cacheWrite` at the 5-minute rate, plus
+ *    `cacheWrite5m` / `cacheWrite1h` when the two differ, and `longPrompt`.
  *  - A key that spells a Claude model (`claude-sonnet-4-6`, its Bedrock or
  *    Vertex id) covers every dated and provider spelling of that model; any
  *    other key (a gateway alias) only its exact id, which wins over a
@@ -51,16 +66,51 @@ export function canonicalClaude(id) {
     m = m.replace(/^(?:[a-z]{2,6}\.)?anthropic\./, "").replace(/-v\d+(?::\d+)?$/, "").replace(/(?:@|-)\d{8}$/, "");
     return /^claude-[a-z0-9]+(?:-[a-z0-9]+)*$/.test(m) ? m : undefined;
 }
-/** A row as Claude Code accepts it, or undefined (all four rates, each 0 to 10000). */
+/** A rate as Claude Code accepts it: a number from 0 to 10000. */
+const isRate = (x) => typeof x === "number" && Number.isFinite(x) && x >= 0 && x <= 10_000;
+/**
+ * Rates with their two write prices: `cacheWrite1hPerM` only where it
+ * differs from the 5-minute one, so a row with one write price for both
+ * (every row before 2.1.334) is the same as it always was.
+ */
+function rates(input, output, cacheRead, write5m, write1h) {
+    return { inputPerM: input, outputPerM: output, cacheReadPerM: cacheRead, cacheWritePerM: write5m, ...(write1h !== write5m ? { cacheWrite1hPerM: write1h } : {}) };
+}
+/**
+ * A row as Claude Code 2.1.334 accepts it, or undefined: input, output and
+ * cacheRead; a 5-minute and a 1-hour write price, each its own key or else
+ * `cacheWrite`; every rate 0 to 10000 (an optional key out of range, or not
+ * a number, fails the row as Claude Code's schema does); and a `longPrompt`,
+ * when present, with its threshold and all five rates.
+ */
 function rowOf(v) {
     if (!isObject(v))
         return undefined;
-    const r = [v.input, v.output, v.cacheRead, v.cacheWrite];
-    if (!r.every((x) => typeof x === "number" && Number.isFinite(x) && x >= 0 && x <= 10_000))
+    if (![v.input, v.output, v.cacheRead].every(isRate))
         return undefined;
-    const [inputPerM, outputPerM, cacheReadPerM, cacheWritePerM] = r;
-    return { inputPerM, outputPerM, cacheReadPerM, cacheWritePerM };
+    for (const k of ["cacheWrite", "cacheWrite5m", "cacheWrite1h"])
+        if (v[k] !== undefined && !isRate(v[k]))
+            return undefined;
+    const write5m = (v.cacheWrite5m ?? v.cacheWrite);
+    const write1h = (v.cacheWrite1h ?? v.cacheWrite);
+    if (write5m === undefined || write1h === undefined)
+        return undefined; // Claude Code skips it
+    const row = rates(v.input, v.output, v.cacheRead, write5m, write1h);
+    if (v.longPrompt !== undefined) {
+        const l = v.longPrompt;
+        if (!isObject(l))
+            return undefined;
+        const over = l.abovePromptTokens;
+        if (!(typeof over === "number" && Number.isInteger(over) && over > 0))
+            return undefined;
+        if (![l.input, l.output, l.cacheRead, l.cacheWrite5m, l.cacheWrite1h].every(isRate))
+            return undefined;
+        row.long = { over, rates: rates(l.input, l.output, l.cacheRead, l.cacheWrite5m, l.cacheWrite1h) };
+    }
+    return row;
 }
+/** A row's rates in a fixed order, for the fingerprint. */
+const rateList = (r) => [r.inputPerM, r.outputPerM, r.cacheReadPerM, r.cacheWritePerM, r.cacheWrite1hPerM ?? null];
 /** `modelPricing` from merged managed settings, as Claude Code keeps it; undefined when it changes nothing. */
 export function parseOrgRates(value, sources = []) {
     if (!isObject(value))
@@ -84,7 +134,11 @@ export function parseOrgRates(value, sources = []) {
     }
     if (exact.size === 0 && multiplier === 1)
         return undefined;
-    const key = JSON.stringify([multiplier, [...exact].map(([k, r]) => [k, r.inputPerM, r.outputPerM, r.cacheReadPerM, r.cacheWritePerM])]);
+    // Rows from before 2.1.334 keep their fingerprint (cached dollars stay valid); a 1-hour price or a tier changes it.
+    const key = JSON.stringify([multiplier, [...exact].map(([k, r]) => {
+            const [i, o, cr, w, w1h] = rateList(r);
+            return [k, i, o, cr, w, ...(w1h !== null || r.long ? [w1h] : []), ...(r.long ? [r.long.over, ...rateList(r.long.rates)] : [])];
+        })]);
     return { multiplier, exact, models, sources, key };
 }
 /** The merged `modelPricing` of the managed settings files, and which files set it. */

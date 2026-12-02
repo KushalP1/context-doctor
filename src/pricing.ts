@@ -27,16 +27,31 @@ export interface ModelPricing {
   /** USD per 1M cached input tokens read (2.5-10% of input, depending on the Claude model). */
   cacheReadPerM: number;
   /**
-   * USD per 1M cache-write tokens, every lifetime alike: only an
-   * organization's contracted row has one (orgrates.ts). Without it a write
-   * is its TTL's multiple of input.
+   * USD per 1M cache-write tokens: only an organization's contracted row has
+   * one (orgrates.ts). It prices 5-minute writes, and 1-hour writes too
+   * unless `cacheWrite1hPerM` is set. Without it a write is its TTL's
+   * multiple of input.
    */
   cacheWritePerM?: number;
+  /**
+   * USD per 1M 1-hour cache-write tokens, where a contracted row prices them
+   * apart from 5-minute writes (Claude Code 2.1.334's `cacheWrite1h`). Only
+   * with `cacheWritePerM`.
+   */
+  cacheWrite1hPerM?: number;
 }
 
-/** What a cache write costs per 1M tokens at `mult` times input (its TTL's), or the row's own write rate. */
+/**
+ * What a cache write costs per 1M tokens at `mult` times input (its TTL's:
+ * 1.25 for 5 minutes, 2 for 1 hour, a mix in between), or the row's own
+ * write rate. A row with its own 5-minute and 1-hour rates takes the same
+ * mix of them: its 5-minute rate at 1.25, its 1-hour rate at 2.
+ */
 export function writePerM(p: ModelPricing, mult: number): number {
-  return p.cacheWritePerM ?? mult * p.inputPerM;
+  if (p.cacheWritePerM === undefined) return mult * p.inputPerM;
+  if (p.cacheWrite1hPerM === undefined) return p.cacheWritePerM;
+  const oneHourShare = Math.min(1, Math.max(0, (mult - CACHE_WRITE_5M) / (CACHE_WRITE_1H - CACHE_WRITE_5M)));
+  return p.cacheWritePerM + oneHourShare * (p.cacheWrite1hPerM - p.cacheWritePerM);
 }
 
 /** Anthropic cache writes, relative to the input price: 5-minute TTL and 1-hour TTL. */
@@ -456,8 +471,9 @@ export function usageCost(usage: RecordedUsage | undefined | null, pricing: Mode
   const { fiveMinute, oneHour, twelveHour } = cacheWriteSplit(usage);
   const perM = (tokens: number, usd: number) => (tokens * usd) / 1_000_000;
   const inputUsd = perM(count(usage?.input_tokens), pricing.inputPerM);
+  // A contracted row, as Claude Code 2.1.334 charges it: 1-hour writes at its 1-hour rate, every other write at its 5-minute rate.
   const writeUsd = pricing.cacheWritePerM !== undefined
-    ? perM(fiveMinute + oneHour + twelveHour, pricing.cacheWritePerM)
+    ? perM(fiveMinute + twelveHour, pricing.cacheWritePerM) + perM(oneHour, pricing.cacheWrite1hPerM ?? pricing.cacheWritePerM)
     : perM(fiveMinute * CACHE_WRITE_5M + oneHour * CACHE_WRITE_1H + twelveHour * CACHE_WRITE_OPENAI_12H, pricing.inputPerM);
   const readUsd = perM(count(usage?.cache_read_input_tokens), pricing.cacheReadPerM);
   const outputUsd = perM(count(usage?.output_tokens), pricing.outputPerM);
@@ -484,7 +500,18 @@ export function promptTokens(usage: RecordedUsage | undefined | null): number {
 /** UTC midnight of a "YYYY-MM-DD" day. */
 const dayStart = (day: string) => Date.parse(`${day}T00:00:00Z`);
 
-const scaled = (p: ModelPricing, k: number): ModelPricing => (k === 1 ? p : { inputPerM: p.inputPerM * k, outputPerM: p.outputPerM * k, cacheReadPerM: p.cacheReadPerM * k, ...(p.cacheWritePerM !== undefined ? { cacheWritePerM: p.cacheWritePerM * k } : {}) });
+/** The rates alone, without what a contracted row carries beside them (its long-prompt tier). */
+const rateOnly = (p: ModelPricing): ModelPricing => ({
+  inputPerM: p.inputPerM, outputPerM: p.outputPerM, cacheReadPerM: p.cacheReadPerM,
+  ...(p.cacheWritePerM !== undefined ? { cacheWritePerM: p.cacheWritePerM } : {}),
+  ...(p.cacheWrite1hPerM !== undefined ? { cacheWrite1hPerM: p.cacheWrite1hPerM } : {}),
+});
+
+const scaled = (p: ModelPricing, k: number): ModelPricing => (k === 1 ? p : {
+  inputPerM: p.inputPerM * k, outputPerM: p.outputPerM * k, cacheReadPerM: p.cacheReadPerM * k,
+  ...(p.cacheWritePerM !== undefined ? { cacheWritePerM: p.cacheWritePerM * k } : {}),
+  ...(p.cacheWrite1hPerM !== undefined ? { cacheWrite1hPerM: p.cacheWrite1hPerM * k } : {}),
+});
 
 /**
  * The rates a model's requests bill at, from its row and what the request
@@ -526,9 +553,15 @@ export function rateCard(model: string | undefined, usage?: RecordedUsage | null
   const org = model ? orgRates() : undefined;
   const own = org && orgRowFor(org, model!);
   if (own) {
-    // A contracted row is charged as written: no tier, fast mode, US-only or date; then the multiplier.
-    const rates = scaled(own, org!.multiplier);
-    return { rates, list: rates, org: true, ...(org!.multiplier !== 1 ? { scale: org!.multiplier } : {}), ...(/claude/i.test(model!) ? { webSearch: true as const } : {}) };
+    // A contracted row is charged as written: no fast mode, US-only or date, and no long-prompt tier
+    // but its own (2.1.334's `longPrompt`, past `abovePromptTokens`); then the multiplier.
+    const rates = scaled(rateOnly(own), org!.multiplier);
+    return {
+      rates, list: rates, org: true,
+      ...(own.long ? { over: own.long.over, longRates: scaled(own.long.rates, org!.multiplier) } : {}),
+      ...(org!.multiplier !== 1 ? { scale: org!.multiplier } : {}),
+      ...(/claude/i.test(model!) ? { webSearch: true as const } : {}),
+    };
   }
   const r = row(model);
   if (!r) return undefined;

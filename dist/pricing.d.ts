@@ -23,13 +23,25 @@ export interface ModelPricing {
     /** USD per 1M cached input tokens read (2.5-10% of input, depending on the Claude model). */
     cacheReadPerM: number;
     /**
-     * USD per 1M cache-write tokens, every lifetime alike: only an
-     * organization's contracted row has one (orgrates.ts). Without it a write
-     * is its TTL's multiple of input.
+     * USD per 1M cache-write tokens: only an organization's contracted row has
+     * one (orgrates.ts). It prices 5-minute writes, and 1-hour writes too
+     * unless `cacheWrite1hPerM` is set. Without it a write is its TTL's
+     * multiple of input.
      */
     cacheWritePerM?: number;
+    /**
+     * USD per 1M 1-hour cache-write tokens, where a contracted row prices them
+     * apart from 5-minute writes (Claude Code 2.1.334's `cacheWrite1h`). Only
+     * with `cacheWritePerM`.
+     */
+    cacheWrite1hPerM?: number;
 }
-/** What a cache write costs per 1M tokens at `mult` times input (its TTL's), or the row's own write rate. */
+/**
+ * What a cache write costs per 1M tokens at `mult` times input (its TTL's:
+ * 1.25 for 5 minutes, 2 for 1 hour, a mix in between), or the row's own
+ * write rate. A row with its own 5-minute and 1-hour rates takes the same
+ * mix of them: its 5-minute rate at 1.25, its 1-hour rate at 2.
+ */
 export declare function writePerM(p: ModelPricing, mult: number): number;
 /** Anthropic cache writes, relative to the input price: 5-minute TTL and 1-hour TTL. */
 export declare const CACHE_WRITE_5M = 1.25;

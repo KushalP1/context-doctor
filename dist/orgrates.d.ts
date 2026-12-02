@@ -9,11 +9,26 @@
  * (code.claude.com/docs/en/settings-reference#modelpricing, read 2026-11-10):
  *  - `multiplier`: a number greater than 0 and at most 10, applied to every
  *    cost Claude Code computes, a row's included. Anything else is ignored.
- *  - `overrides`: model id to `{ input, output, cacheRead, cacheWrite }`, USD
- *    per million tokens, all four required, each 0 to 10000; a row missing
- *    one is ignored. `cacheWrite` prices 5-minute and 1-hour writes alike. A
- *    row is charged as written: no fast-mode or US-only surcharge, no
- *    long-prompt tier. Web searches keep their list fee.
+ *  - `overrides`: model id to a row of rates, USD per million tokens, each 0
+ *    to 10000. Read again from the 2.1.334 binary (2026-12-02): `input`,
+ *    `output` and `cacheRead` required; `cacheWrite5m` and `cacheWrite1h`
+ *    price 5-minute and 1-hour writes, and the older `cacheWrite` is the
+ *    price for whichever of those two is not set ("set cacheWrite5m and
+ *    cacheWrite1h, or cacheWrite as the price for whichever of them is not
+ *    set"). A row that leaves a write lifetime without a price, or any rate
+ *    out of range, is ignored: Claude Code skips it. An optional
+ *    `longPrompt` (`abovePromptTokens`, a positive whole number, and all
+ *    five rates: input, output, cacheRead, cacheWrite5m, cacheWrite1h; no
+ *    `cacheWrite` fallback there) prices a request whose prompt (input,
+ *    cache reads and cache writes) is over `abovePromptTokens`, the whole
+ *    request at those rates; a malformed one fails the row. A row is
+ *    otherwise charged as written: no fast-mode or US-only surcharge. Web
+ *    searches keep their list fee. Rows written for older versions (all
+ *    four of input, output, cacheRead, cacheWrite) price as before.
+ *    A Claude Code gateway's `pricing.overrides` (`cache_write_5m`,
+ *    `cache_write_1h`, `cache_write`, `long_prompt`) reach Claude Code as
+ *    rows of this shape: `cacheWrite` at the 5-minute rate, plus
+ *    `cacheWrite5m` / `cacheWrite1h` when the two differ, and `longPrompt`.
  *  - A key that spells a Claude model (`claude-sonnet-4-6`, its Bedrock or
  *    Vertex id) covers every dated and provider spelling of that model; any
  *    other key (a gateway alias) only its exact id, which wins over a
@@ -25,13 +40,21 @@
  *    server-managed settings are not read.
  */
 import type { ModelPricing } from "./pricing.js";
+/** A contracted row: its rates, and its own long-prompt tier when it sets one. */
+export interface OrgRow extends ModelPricing {
+    /** `longPrompt`: these rates for a prompt over `over` tokens (`abovePromptTokens`). */
+    long?: {
+        over: number;
+        rates: ModelPricing;
+    };
+}
 export interface OrgRates {
     /** Scales every Claude cost, a row's included (1 when unset). */
     multiplier: number;
     /** Rows by their exact key, lowercased. */
-    exact: Map<string, ModelPricing>;
+    exact: Map<string, OrgRow>;
     /** Rows keyed by a Claude model, by that model's canonical id. */
-    models: Map<string, ModelPricing>;
+    models: Map<string, OrgRow>;
     /** The files that set it. */
     sources: string[];
     /** Fingerprint of the rates in force: cached dollars priced under other rates are stale. */
@@ -66,7 +89,7 @@ export declare function withOrgRatesHeld<T>(fn: () => T): T;
 /** Forget what orgRates read (tests that rewrite a managed file in place). */
 export declare function resetOrgRates(): void;
 /** The row that prices `model`: its exact key first, then its Claude model's. */
-export declare function orgRowFor(rates: OrgRates, model: string): ModelPricing | undefined;
+export declare function orgRowFor(rates: OrgRates, model: string): OrgRow | undefined;
 /** Whether the organization's rates reach `model`: a row of its own, or a Claude model under the multiplier. */
 export declare function orgApplies(rates: OrgRates | undefined, model: string | undefined): boolean;
 /**

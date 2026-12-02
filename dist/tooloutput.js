@@ -38,7 +38,7 @@
  */
 import { listSessions, isClaudeSession, replyCounter } from "./session.js";
 import { pick, rowsOf, slimUsage } from "./scan.js";
-import { billedCost, cacheWriteSplit, rateCard, ratesAt, writeMultiplier } from "./pricing.js";
+import { billedCost, cacheWriteSplit, rateCard, ratesAt, writeMultiplier, writePerM } from "./pricing.js";
 import { isCodeLike, realModel, tokensForLength } from "./tokens.js";
 import { subagentTranscripts } from "./cachettl.js";
 /** The settings key the lever writes. */
@@ -215,7 +215,7 @@ function timeline(path, since, until, runRows) {
         out.push({
             k: "r", prompt,
             readPerM: price?.cacheReadPerM ?? 0,
-            writePerM: (price?.inputPerM ?? 0) * writeMult,
+            writePerM: price ? writePerM(price, writeMult) : 0,
             cold: num(u.cache_creation_input_tokens) > COLD_SHARE * prompt,
             counted: !!price && seen === "new" && at >= since && at < until,
             billedUsd: billedCost(m, u, at)?.promptUsd ?? 0,

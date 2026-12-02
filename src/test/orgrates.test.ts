@@ -15,7 +15,7 @@ import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { canonicalClaude, managedSourcesAhead, managedSourcesLine, orgRates, orgRatesLine, parseOrgRates, priceBasis, readOrgRatesFrom, resetOrgRates } from "../orgrates.js";
-import { requestCost, type RecordedUsage } from "../pricing.js";
+import { CACHE_WRITE_1H, CACHE_WRITE_5M, requestCost, writeMultiplier, writePerM, type RecordedUsage } from "../pricing.js";
 import { claudeSpend, renderSpend, summarizeSpend } from "../spend.js";
 import { periodSpend, renderBudgetStatus } from "../budget.js";
 import { sessionPriceDue } from "../sessionprice.js";
@@ -153,6 +153,113 @@ test("requestCost under a row: charged as written (one write rate for both lifet
     process.env.CONTEXT_DOCTOR_NO_MANAGED_SETTINGS = "1";
     assert.equal(orgRates(), undefined);
   });
+});
+
+// ---------------------------------------------------------------------------
+// Claude Code 2.1.334's rows: a write price per lifetime and a long-prompt tier
+// ---------------------------------------------------------------------------
+
+/** A 2.1.334 row: 5-minute and 1-hour writes priced apart, and a tier over 200k. */
+const NEW_ROW = {
+  input: 3, output: 15, cacheRead: 0.3, cacheWrite5m: 3.75, cacheWrite1h: 6,
+  longPrompt: { abovePromptTokens: 200_000, input: 6, output: 22.5, cacheRead: 0.6, cacheWrite5m: 7.5, cacheWrite1h: 12 },
+};
+
+test("2.1.334 rows: new, old and mixed formats parse as Claude Code reads them; a row with no price for a write lifetime is ignored", () => {
+  const r = parseOrgRates({
+    overrides: {
+      "claude-sonnet-5-5": NEW_ROW,
+      "claude-opus-5-5": { input: 3, output: 15, cacheRead: 0.15, cacheWrite: 3.75 }, // old: one write price for both
+      "claude-fable-5-2": { input: 6, output: 30, cacheRead: 0.15, cacheWrite: 7.5, cacheWrite1h: 12 }, // mixed: cacheWrite fills 5 minutes
+      "claude-haiku-5-5": { input: 0.1, output: 0.5, cacheRead: 0.01, cacheWrite5m: 0.125 }, // no 1-hour price, no cacheWrite: skipped
+      "claude-opus-5": { input: 5, output: 25, cacheRead: 0.5 }, // no write price at all: skipped
+      "claude-opus-4-8": { input: 5, output: 25, cacheRead: 0.5, cacheWrite5m: 6.25, cacheWrite1h: 10, cacheWrite: "x" }, // a bad key fails the row
+      "claude-sonnet-4-6": { ...NEW_ROW, longPrompt: { ...NEW_ROW.longPrompt, cacheWrite1h: undefined } }, // a tier needs all five rates
+      "claude-sonnet-4-5": { ...NEW_ROW, longPrompt: { ...NEW_ROW.longPrompt, abovePromptTokens: 0 } }, // and a positive threshold
+      "corp-gateway": { input: 1, output: 5, cacheRead: 0.1, cacheWrite5m: 1.25, cacheWrite1h: 2 }, // no cacheWrite needed when both are set
+    },
+  })!;
+  assert.deepEqual([...r.exact.keys()], ["claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-2", "corp-gateway"]);
+  assert.deepEqual(r.exact.get("claude-sonnet-5-5"), {
+    inputPerM: 3, outputPerM: 15, cacheReadPerM: 0.3, cacheWritePerM: 3.75, cacheWrite1hPerM: 6,
+    long: { over: 200_000, rates: { inputPerM: 6, outputPerM: 22.5, cacheReadPerM: 0.6, cacheWritePerM: 7.5, cacheWrite1hPerM: 12 } },
+  });
+  assert.deepEqual(r.exact.get("claude-opus-5-5"), { inputPerM: 3, outputPerM: 15, cacheReadPerM: 0.15, cacheWritePerM: 3.75 }, "an old row is what it always was");
+  assert.deepEqual(r.exact.get("claude-fable-5-2"), { inputPerM: 6, outputPerM: 30, cacheReadPerM: 0.15, cacheWritePerM: 7.5, cacheWrite1hPerM: 12 });
+  // cacheWrite fills whichever of the two is not set, either way round.
+  assert.deepEqual(parseOrgRates({ overrides: { m: { input: 1, output: 1, cacheRead: 0.1, cacheWrite: 2, cacheWrite5m: 1.25 } } })!.exact.get("m"), { inputPerM: 1, outputPerM: 1, cacheReadPerM: 0.1, cacheWritePerM: 1.25, cacheWrite1hPerM: 2 });
+  // Old rows keep their fingerprint, so dollars cached under them stay valid; a 1-hour price changes it.
+  const old = { overrides: { "claude-opus-5-5": { input: 3, output: 15, cacheRead: 0.15, cacheWrite: 3.75 } } };
+  assert.equal(parseOrgRates(old)!.key, JSON.stringify([1, [["claude-opus-5-5", 3, 15, 0.15, 3.75]]]));
+  assert.notEqual(parseOrgRates({ overrides: { "claude-opus-5-5": { ...old.overrides["claude-opus-5-5"], cacheWrite1h: 6 } } })!.key, parseOrgRates(old)!.key);
+  assert.notEqual(parseOrgRates({ overrides: { "claude-sonnet-5-5": NEW_ROW } })!.key, parseOrgRates({ overrides: { "claude-sonnet-5-5": { ...NEW_ROW, longPrompt: { ...NEW_ROW.longPrompt, abovePromptTokens: 300_000 } } } })!.key);
+});
+
+test("2.1.334 rows priced: 1-hour writes at cacheWrite1h, 5-minute at cacheWrite5m, a prompt over abovePromptTokens at longPrompt, then the multiplier", async () => {
+  const at = (p: { i: number; o: number; r: number; w5: number; w1: number }, u: { input: number; w5: number; w1: number; read: number; out: number }) =>
+    (u.input * p.i + u.w5 * p.w5 + u.w1 * p.w1 + u.read * p.r + u.out * p.o) / 1e6;
+  const base = { i: 3, o: 15, r: 0.3, w5: 3.75, w1: 6 };
+  const long = { i: 6, o: 22.5, r: 0.6, w5: 7.5, w1: 12 };
+  await withManaged({ overrides: { "claude-sonnet-5-5": NEW_ROW } }, () => {
+    // U: 20 in, 10k written at 1 hour, 300k read (310,020 prompt tokens: over the 200k threshold).
+    const c = requestCost("claude-sonnet-5-5", U, AT)!;
+    near(c.totalUsd, at(long, { input: 20, w5: 0, w1: 10_000, read: 300_000, out: 1_500 }), "long prompt, 1-hour writes");
+    near(c.modifiers.longUsd, c.totalUsd - at(base, { input: 20, w5: 0, w1: 10_000, read: 300_000, out: 1_500 }), "the tier's part said");
+    assert.equal(c.org, true);
+    // Under the threshold: the row's own rates; 1-hour writes at cacheWrite1h, 5-minute at cacheWrite5m.
+    const small = { input_tokens: 20, cache_creation_input_tokens: 10_000, cache_creation: { ephemeral_5m_input_tokens: 4_000, ephemeral_1h_input_tokens: 6_000 }, cache_read_input_tokens: 100_000, output_tokens: 1_500 };
+    const s = requestCost("claude-sonnet-5-5", small, AT)!;
+    near(s.writeUsd, (4_000 * 3.75 + 6_000 * 6) / 1e6, "writes by lifetime");
+    near(s.totalUsd, at(base, { input: 20, w5: 4_000, w1: 6_000, read: 100_000, out: 1_500 }), "short prompt");
+    assert.equal(s.modifiers.longUsd, 0);
+    // Exactly at the threshold is not over it (Claude Code: prompt > abovePromptTokens).
+    const edge = { input_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 200_000, output_tokens: 0 };
+    near(requestCost("claude-sonnet-5-5", edge, AT)!.totalUsd, 200_000 * 0.3 / 1e6, "at the threshold");
+    near(requestCost("claude-sonnet-5-5", { ...edge, input_tokens: 1 }, AT)!.totalUsd, (200_000 * 0.6 + 6) / 1e6, "one over");
+    // Writes with no lifetime recorded are 5-minute writes.
+    near(requestCost("claude-sonnet-5-5", { input_tokens: 0, cache_creation_input_tokens: 1_000, output_tokens: 0 }, AT)!.totalUsd, 1_000 * 3.75 / 1e6, "no split");
+  });
+  await withManaged({ multiplier: 0.8, overrides: { "claude-sonnet-5-5": NEW_ROW } }, () => {
+    near(requestCost("claude-sonnet-5-5", U, AT)!.totalUsd, at(long, { input: 20, w5: 0, w1: 10_000, read: 300_000, out: 1_500 }) * 0.8, "the tier under the multiplier");
+  });
+  // An old row: one write price for both lifetimes, no tier, however long the prompt (unchanged).
+  await withManaged({ overrides: { "claude-sonnet-5-5": { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 } } }, () => {
+    near(requestCost("claude-sonnet-5-5", U, AT)!.totalUsd, at({ ...base, w1: 3.75 }, { input: 20, w5: 0, w1: 10_000, read: 300_000, out: 1_500 }), "old row");
+  });
+  // A row Claude Code skips: list price, not a contracted one.
+  const list = requestCost("claude-sonnet-5-5", U, AT)!;
+  await withManaged({ overrides: { "claude-sonnet-5-5": { input: 3, output: 15, cacheRead: 0.3, cacheWrite5m: 1 } } }, () => {
+    assert.equal(orgRates(), undefined, "no row left, no multiplier: list prices");
+    assert.equal(requestCost("claude-sonnet-5-5", U, AT)!.totalUsd, list.totalUsd);
+  });
+});
+
+test("a gateway's pricing.overrides with cache_write_5m, cache_write_1h and long_prompt, as they reach Claude Code's modelPricing", async () => {
+  // What Claude Code's gateway hands its clients for an override
+  // { upstream, model, input: 3, output: 15, cache_read: 0.3, cache_write_5m: 3.75, cache_write_1h: 6, long_prompt: {...} }:
+  // cacheWrite at the 5-minute rate, both lifetimes when they differ, and the tier (2.1.334 binary).
+  const fromGateway = {
+    input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75, cacheWrite5m: 3.75, cacheWrite1h: 6,
+    longPrompt: { abovePromptTokens: 200_000, input: 6, output: 22.5, cacheRead: 0.6, cacheWrite5m: 7.5, cacheWrite1h: 12 },
+  };
+  // An override whose two write prices are the same arrives as cacheWrite alone.
+  const sameWrites = { input: 1, output: 5, cacheRead: 0.1, cacheWrite: 1.25 };
+  await withManaged({ overrides: { "corp-sonnet": fromGateway, "corp-haiku": sameWrites } }, () => {
+    const c = requestCost("corp-sonnet", U, AT)!;
+    near(c.totalUsd, (20 * 6 + 10_000 * 12 + 300_000 * 0.6 + 1_500 * 22.5) / 1e6, "over the tier, 1-hour writes at its 1-hour rate");
+    const small = { ...U, cache_read_input_tokens: 100_000 };
+    near(requestCost("corp-sonnet", small, AT)!.totalUsd, (20 * 3 + 10_000 * 6 + 100_000 * 0.3 + 1_500 * 15) / 1e6, "under it");
+    near(requestCost("corp-haiku", U, AT)!.totalUsd, (20 * 1 + 10_000 * 1.25 + 300_000 * 0.1 + 1_500 * 5) / 1e6, "one write price");
+  });
+});
+
+test("writePerM: a row with its own 5-minute and 1-hour prices takes the TTL mix between them", () => {
+  const p = { inputPerM: 3, outputPerM: 15, cacheReadPerM: 0.3, cacheWritePerM: 3.75, cacheWrite1hPerM: 6 };
+  near(writePerM(p, CACHE_WRITE_5M), 3.75, "5 minutes");
+  near(writePerM(p, CACHE_WRITE_1H), 6, "1 hour");
+  near(writePerM(p, writeMultiplier(1, 1)), (3.75 + 6) / 2, "half and half");
+  near(writePerM({ ...p, cacheWrite1hPerM: undefined }, CACHE_WRITE_1H), 3.75, "one price for both");
+  near(writePerM({ inputPerM: 3, outputPerM: 15, cacheReadPerM: 0.3 }, CACHE_WRITE_1H), 6, "list: the TTL's multiple of input");
 });
 
 // ---------------------------------------------------------------------------
