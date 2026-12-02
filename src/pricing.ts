@@ -115,6 +115,8 @@ interface RowBilling {
    */
   changes?: string;
   then?: ModelPricing;
+  /** The long-prompt tier from `changes` on, when the new price has one (OpenAI's long-context column). */
+  thenLong?: { over: number; rates: ModelPricing };
   /** From `changes`, its requests are billed as this model's, whatever that model's price does later. */
   routes?: string;
 }
@@ -226,11 +228,11 @@ const PRICING: Array<[pattern: RegExp, pricing: ModelPricing, billing?: RowBilli
   [openai("gpt-6-rosalind"), ...openaiLong(10, 50, 1)],
   [openai("gpt-rosalind-research"), rate(5, 25, 0.5)],
   [openai("gpt-rosalind-discovery"), rate(5, 25, 0.5)],
-  // GPT-5.6 Sol's $4 / $20 is promotional "until November 30, 2026" (read
-  // again 2026-11-08); the page does not say what follows. The gpt-5.6 alias
-  // routes to Sol (model page, read 2026-11-06).
-  [openai("gpt-5.6-sol"), rate(4, 20, 0.4), { long: OPENAI_LONG(rate(4, 20, 0.4)), changes: "2026-12-01" }],
-  [openai("gpt-5.6"), rate(4, 20, 0.4), { long: OPENAI_LONG(rate(4, 20, 0.4)), changes: "2026-12-01" }],
+  // GPT-5.6 Sol's $4 / $20 was promotional "until November 30, 2026"; from
+  // December 1 the page lists $5 / $30 / $0.50, long context $10 / $45 / $1
+  // (read 2026-12-02). The gpt-5.6 alias routes to Sol (model page, read 2026-11-06).
+  [openai("gpt-5.6-sol"), rate(4, 20, 0.4), { long: OPENAI_LONG(rate(4, 20, 0.4)), changes: "2026-12-01", then: rate(5, 30, 0.5), thenLong: OPENAI_LONG(rate(5, 30, 0.5)) }],
+  [openai("gpt-5.6"), rate(4, 20, 0.4), { long: OPENAI_LONG(rate(4, 20, 0.4)), changes: "2026-12-01", then: rate(5, 30, 0.5), thenLong: OPENAI_LONG(rate(5, 30, 0.5)) }],
   [openai("gpt-5.6-terra"), ...openaiLong(2, 12, 0.2)],
   [openai("gpt-5.6-luna"), ...openaiLong(0.2, 1.2, 0.02)],
   [openai("gpt-5.6-cyber"), rate(12.5, 75, 1.25)],
@@ -540,7 +542,7 @@ export function rateCard(model: string | undefined, usage?: RecordedUsage | null
   const to = expired && b.routes ? rateCard(b.routes, usage, at) : undefined;
   if (to) return { ...to, estimated: true, changedOn: to.changedOn ?? b.changes };
   const base = expired && b.then ? b.then : list;
-  const long = expired && b.then ? undefined : b.long;
+  const long = expired && b.then ? b.thenLong : b.long;
   const fast = usage?.speed === "fast" && b.fast ? b.fast : undefined;
   const geo = usage?.inference_geo === "us" && b.geo ? US_ONLY_MULTIPLIER : 1;
   const card: RateCard = { rates: scaled(fast ?? base, geo), list: base };
@@ -643,8 +645,8 @@ const perMText = (p: ModelPricing) => `$${+p.inputPerM.toFixed(4)} in / $${+p.ou
 /**
  * What a request priced past its row's date (rateCard's `changedOn`) was
  * priced at, in words: the price the page said would follow, the model it
- * is billed as from then, or, when the page named nothing (gpt-5.6-sol's
- * promotion), the price that ended. Never silent about which.
+ * is billed as from then, or, when the page named nothing (as for
+ * gpt-5.6-sol's promotion until its next price was published), the price that ended. Never silent about which.
  */
 function priceUsedText(model: string, on: string): string {
   const b = row(model)?.[2];

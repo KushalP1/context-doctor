@@ -156,9 +156,9 @@ test("prices that end on a day: the row before it, past it the page's next price
     const u = { input_tokens: 100_000, output_tokens: 100_000 };
     const day = (s) => Date.parse(`${s}T00:00:00Z`);
     for (const [model, on, before, after] of [
-        // OpenAI: "GPT-5.6 Sol's promotional pricing is available until November 30, 2026"; nothing said of what follows.
-        ["gpt-5.6-sol", "2026-12-01", 2.4, 2.4],
-        ["gpt-5.6", "2026-12-01", 2.4, 2.4],
+        // OpenAI: GPT-5.6 Sol's $4 / $20 promotion ran "until November 30, 2026"; the page lists $5 / $30 since.
+        ["gpt-5.6-sol", "2026-12-01", 2.4, 3.5],
+        ["gpt-5.6", "2026-12-01", 2.4, 3.5],
         // Google: "$2.00 through November 30, 2026. $4.00 starting December 1, 2026" (and $10 -> $20 output).
         ["gemini-4-argon", "2026-12-01", 1.2, 2.4],
         // "$0.75 through December 31, 2026. $1.50 starting January 1, 2027" ($3.75 -> $7.50 output).
@@ -178,6 +178,10 @@ test("prices that end on a day: the row before it, past it the page's next price
         assert.equal(now.changedOn, on, model);
         assert.equal(rateCard(model, undefined, day(on) + 86_400_000).changedOn, on);
     }
+    // A price change can bring its own long-prompt tier: Sol's $10 / $45 over 272k from December 1.
+    const solLong = rateCard("gpt-5.6-sol", undefined, day("2026-12-02"));
+    assert.equal(solLong.over, 272_000);
+    near(requestCost("gpt-5.6-sol", { input_tokens: 300_000, output_tokens: 1_000 }, day("2026-12-02")).totalUsd, (300_000 * 10 + 1_000 * 45) / 1e6, "Sol over 272k after the promotion");
     // Routed to Flash: no Pro tier after the day.
     assert.equal(rateCard("gemini-2.5-pro", undefined, day("2026-12-01")).over, undefined);
     assert.equal(rateCard("gemini-2.5-pro", undefined, day("2026-11-30")).over, 200_000);
@@ -194,13 +198,16 @@ test("prices that end on a day: the row before it, past it the page's next price
     }
     // Each says which price ended and the price its requests were priced at instead, never silently.
     assert.equal(priceChangedText([["gemini-4-argon", "2026-12-01"], ["gpt-5.6-sol", "2026-12-01"], ["gemini-3.8-flash", "2027-01-01"]]), "gemini-4-argon's price changed on 2026-12-01: priced at the price the page said would follow ($4 in / $20 out per M); " +
-        "gpt-5.6-sol's price ended on 2026-12-01 and no later price is published: priced at the one that ended ($4 in / $20 out per M); " +
+        "gpt-5.6-sol's price changed on 2026-12-01: priced at the price the page said would follow ($5 in / $30 out per M); " +
         "gemini-3.8-flash's price changed on 2027-01-01: priced at the price the page said would follow ($1.5 in / $7.5 out per M); " +
-        "an estimate; a newer context-doctor may know the price that followed");
+        "an estimate");
+    // A price that ends with nothing published after it (a promotion the page has not followed up) says so.
+    assert.equal(priceChangedText([["no-such-model", "2026-12-01"]]), "no-such-model's price ended on 2026-12-01 and no later price is published: priced at the one that ended; an estimate; a newer context-doctor may know the price that followed");
     // Routed: billed as the other model, and once that model's own price changes, that change is the one said.
     assert.equal(priceChangedText([["gemini-2.5-pro", "2026-12-01"]]), "gemini-2.5-pro's price ended on 2026-12-01: from then it is billed as gemini-3.8-flash, priced at gemini-3.8-flash's rates; an estimate");
     assert.equal(priceChangedText([["gemini-2.5-pro", "2027-01-01"]]), "gemini-2.5-pro is billed as gemini-3.8-flash from 2026-12-01; gemini-3.8-flash's price changed on 2027-01-01: priced at the price the page said would follow ($1.5 in / $7.5 out per M); an estimate");
-    assert.equal(priceEndWord("gpt-5.6-sol"), "ended");
+    assert.equal(priceEndWord("gpt-5.6-sol"), "changed");
+    assert.equal(priceEndWord("no-such-model"), "changed", "no row: nothing ended");
     assert.equal(priceEndWord("gemini-4-argon"), "changed");
 });
 test("a family fallback is an estimate; its US-only still applies (an unknown Claude version is a new one)", () => {

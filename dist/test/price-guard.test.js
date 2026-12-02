@@ -117,7 +117,7 @@ test("the rows added on 2026-11-14, each at the page's price; every model the fi
 test("dated rows: read from pricing.ts's source, each agreeing with the built table; a dated row with no name the check can read is an error", () => {
     const rows = datedRows(readFileSync(join(repoRoot, "src", "pricing.ts"), "utf8"));
     const byId = Object.fromEntries(rows.map((r) => [r.id, r]));
-    assert.deepEqual(byId["gpt-5.6-sol"], { id: "gpt-5.6-sol", changes: "2026-12-01", successor: false });
+    assert.deepEqual(byId["gpt-5.6-sol"], { id: "gpt-5.6-sol", changes: "2026-12-01", successor: true });
     assert.deepEqual(byId["gemini-4-argon"], { id: "gemini-4-argon", changes: "2026-12-01", successor: true });
     assert.deepEqual(byId["gemini-4-carbon"], { id: "gemini-4-carbon", changes: "2026-12-01", successor: true });
     // gemini-2.5-pro is routed to 3.8 Flash and billed at its price from that day.
@@ -128,12 +128,14 @@ test("dated rows: read from pricing.ts's source, each agreeing with the built ta
     // A comment that quotes a row is not a row.
     assert.deepEqual(datedRows(`  // e.g. [openai("x"), rate(1, 2, 0.1), { changes: "2027-01-01" }]`), []);
 });
-test("due rows: a price whose last day is within 14 days, or past, with no successor; gpt-5.6-sol from 2026-11-16", () => {
-    const rows = datedRows(readFileSync(join(repoRoot, "src", "pricing.ts"), "utf8"));
+test("due rows: a price whose last day is within 14 days, or past, with no successor (as gpt-5.6-sol was from 2026-11-16 until its next price was added)", () => {
+    const rows = [{ id: "gpt-5.6-sol", changes: "2026-12-01", successor: false }, { id: "gpt-5.6", changes: "2026-12-01", successor: false }];
     assert.deepEqual(dueRows(rows, "2026-11-15"), []);
     assert.deepEqual(dueRows(rows, "2026-11-16").map((r) => [r.id, r.daysLeft]), [["gpt-5.6-sol", 14], ["gpt-5.6", 14]]);
     assert.deepEqual(dueRows(rows, "2026-11-30").map((r) => r.daysLeft), [0, 0]);
     assert.deepEqual(dueRows(rows, "2026-12-05").map((r) => r.daysLeft), [-5, -5]);
+    // Today's table: every dated row has what follows it.
+    assert.deepEqual(dueRows(datedRows(readFileSync(join(repoRoot, "src", "pricing.ts"), "utf8")), "2026-12-02"), []);
     // A successor price clears it, whatever the day.
     assert.deepEqual(dueRows([{ id: "x", changes: "2026-12-01", successor: true }], "2026-12-05"), []);
 });
@@ -152,15 +154,17 @@ test("scripts/check-models.mjs: the pages, the catalogs and --dated; exit 1 nami
         assert.match(ok.stdout, /all 7 OpenAI models priced/);
         assert.match(ok.stdout, /all 3 Gemini models priced/);
         assert.match(ok.stdout, /all 1 Codex models priced \(gpt-6\.1-sol\)\n {2}\(not in its picker, not checked: gpt-daybreak-red-latest\)/);
-        assert.match(ok.stdout, /✓ \d+ dated rows: every one ending within 14 days of 2026-11-14 has its successor price \(next without one: gpt-5\.6\S*, changes 2026-12-01\)/);
-        // A model the table does not know yet, and the promotion's end two weeks out.
+        assert.match(ok.stdout, /✓ \d+ dated rows: every one ending within 14 days of 2026-11-14 has its successor price(?! \(next without one)/);
+        // A model the table does not know yet.
         writeFileSync(google, `${GOOGLE_PAGE}\n  *[\`gemini-9-neon\`](/docs/models/gemini-9-neon)*\n`);
         const bad = run("--google", google, "--dated", "--today", "2026-11-16");
         assert.equal(bad.status, 1, bad.stdout + bad.stderr);
         assert.match(bad.stdout, /1 of 4 Gemini models have no price of their own in src\/pricing\.ts: gemini-9-neon/);
-        assert.match(bad.stdout, /✗ gpt-5\.6-sol: its price ends on 2026-11-30, in 14 days, and src\/pricing\.ts has no price for after it/);
-        assert.equal(run("--dated", "--today", "2026-12-02").status, 1);
-        assert.match(run("--dated", "--today", "2026-12-02").stdout, /gpt-5\.6-sol: its price ended on 2026-11-30/);
+        // Every dated row now has what follows it (Sol's $5 / $30 from December 1): --dated passes either side of the day.
+        // A due row's wording is covered by the dueRows test above.
+        assert.doesNotMatch(bad.stdout, /✗ gpt-5\.6/);
+        const after = run("--dated", "--today", "2026-12-02");
+        assert.equal(after.status, 0, after.stdout + after.stderr);
         // A page whose layout changed (no model found) or a catalog that is not JSON: a warning, not a pass of nothing.
         writeFileSync(openai, "# Pricing\n\nNothing tabular here.\n");
         writeFileSync(codex, "not json");

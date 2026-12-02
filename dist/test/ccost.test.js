@@ -237,12 +237,12 @@ test("a session priced past a price's end says which price ended and the one use
     await inHome((home) => {
         const dir = join(home, ".claude", "projects", "-work-app");
         mkdirSync(dir, { recursive: true });
-        // gpt-5.6-sol's promotion ends 2026-11-30 with no later price published; a request on 2026-12-02.
+        // gpt-5.6-sol's $4 / $20 promotion ended 2026-11-30 and $5 / $30 followed; a request on 2026-12-02.
         const row = (t, model) => JSON.stringify({ type: "assistant", uuid: `u-${t}`, sessionId: SID, timestamp: iso(t), message: { id: `m-${t}`, model, usage: { input_tokens: 1000, output_tokens: 100 } } });
         const path = join(dir, "ended.jsonl");
         writeFileSync(path, [row(Date.UTC(2026, 10, 29), "gpt-5.6-sol"), row(Date.UTC(2026, 11, 2), "gpt-5.6-sol")].join("\n") + "\n");
         const said = sessionPriceEnded(path);
-        assert.match(said, /^1 request \(\$0\.01\) priced past the day its model's price ended or changed: gpt-5\.6-sol's price ended on 2026-12-01 and no later price is published: priced at the one that ended \(\$4 in \/ \$20 out per M\)/);
+        assert.match(said, /^1 request \(\$0\.01\) priced past the day its model's price ended or changed: gpt-5\.6-sol's price changed on 2026-12-01: priced at the price the page said would follow \(\$5 in \/ \$30 out per M\)/);
         const before = join(dir, "before.jsonl");
         writeFileSync(before, row(Date.UTC(2026, 10, 29), "gpt-5.6-sol") + "\n");
         assert.equal(sessionPriceEnded(before), undefined);

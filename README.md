@@ -16,6 +16,8 @@ What your recent Claude Code sessions cost, and what each fix would have saved: 
 
 *Measured on the author's own sessions, priced the way the prompt cache billed them; `savings` replays yours the same way and, with nothing to measure, says so.*
 
+**Tried it?** Tell us what it found on your sessions, or what didn't make sense: [the two-minute feedback form](https://github.com/KushalP1/context-doctor/issues/new?template=feedback.yml) (totals only, never transcripts). If it saved you money, a ⭐ helps other people find it.
+
 > **Which context-doctor is this?** Several projects share the name. This one is [`context-doctor` on npm](https://www.npmjs.com/package/context-doctor) and `io.github.KushalP1/context-doctor` in the official MCP Registry ([see the entry](https://registry.modelcontextprotocol.io/v0/servers/io.github.KushalP1%2Fcontext-doctor/versions/latest)). The registry is a service, not a list in a GitHub repo: the `modelcontextprotocol/servers` repository holds only reference servers and points to the registry for the rest. Built and maintained by [gAI Ventures](https://gai.ventures).
 
 ## Quick start
@@ -222,7 +224,7 @@ Every release, with the details: [docs/whats-new.md](./docs/whats-new.md).
 
 ## Contributing
 
-Issues and PRs welcome — see [CONTRIBUTING.md](./CONTRIBUTING.md) for the rules that keep this tool trustworthy, how to run the checks, and how releases are made. What comes next is in [ROADMAP.md](./ROADMAP.md): the [research items](./ROADMAP.md#later--research) and the [steps waiting on the owner's accounts](./ROADMAP.md#waiting-on-the-owners-accounts) (PyPI, the editor extension's marketplaces, a signed Desktop bundle, the Glama listing).
+Used it? [Send feedback](https://github.com/KushalP1/context-doctor/issues/new?template=feedback.yml): what it found, what was unclear, what you wanted. Issues and PRs welcome — see [CONTRIBUTING.md](./CONTRIBUTING.md) for the rules that keep this tool trustworthy, how to run the checks, and how releases are made. What comes next is in [ROADMAP.md](./ROADMAP.md): the [research items](./ROADMAP.md#later--research) and the [steps waiting on the owner's accounts](./ROADMAP.md#waiting-on-the-owners-accounts) (PyPI, the editor extension's marketplaces, a signed Desktop bundle, the Glama listing).
 
 ## License
 

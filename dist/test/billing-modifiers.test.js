@@ -112,23 +112,24 @@ function rollout(home, at, model) {
     return path;
 }
 test("a price that ends on a day, with the clock either side: spend, the budget and doctor say it changed", async () => {
-    // gpt-5.6-sol's $4 / $20 / $0.40 promotion runs "until November 30, 2026": 60k uncached, 40k read, 1k out.
+    // gpt-5.6-sol's $4 / $20 / $0.40 promotion ran "until November 30, 2026", then $5 / $30 / $0.50: 60k uncached, 40k read, 1k out.
     const SOL = (60_000 * 4 + 40_000 * 0.4 + 1_000 * 20) / 1e6;
+    const SOL_THEN = (60_000 * 5 + 40_000 * 0.5 + 1_000 * 30) / 1e6;
     for (const [now, changed] of [[Date.UTC(2026, 10, 30, 12), false], [Date.UTC(2026, 11, 1, 12), true]]) {
         await inHome(now, (home) => {
             const path = rollout(home, now - 3_600_000, "gpt-5.6-sol");
             const items = codexFileSpend(path, now - DAY, now);
             assert.equal(items.length, 1);
-            near(items[0].usd, SOL, "the last known price either way: the page names none after it");
+            near(items[0].usd, changed ? SOL_THEN : SOL, "the promotion, then the price that followed it");
             assert.equal(items[0].changedOn, changed ? "2026-12-01" : undefined);
             const r = summarizeSpend(items, 1, now - DAY, now);
             const text = renderSpend(r);
-            // Which price ended, and the price used instead: the page names none after it, so the one that ended.
-            const said = /gpt-5\.6-sol's price ended on 2026-12-01 and no later price is published: priced at the one that ended \(\$4 in \/ \$20 out per M\); an estimate; a newer context-doctor may know the price that followed/;
+            // Which price ended, and the price used instead: the one the page lists after it.
+            const said = /gpt-5\.6-sol's price changed on 2026-12-01: priced at the price the page said would follow \(\$5 in \/ \$30 out per M\); an estimate/;
             if (changed) {
-                assert.match(text, /1 request \(\$0\.28\) priced past the day its model's price changed, an estimate:/);
+                assert.match(text, /1 request \(\$0\.35\) priced past the day its model's price changed, an estimate:/);
                 assert.match(text, said);
-                assert.match(text, /gpt-5\.6-sol .*estimate: price ended 2026-12-01/);
+                assert.match(text, /gpt-5\.6-sol .*estimate: price changed 2026-12-01/);
                 assert.match(renderSpendShare(r), /priced past the day their price changed, an estimate/);
                 assert.equal(r.tools[0].estimated, undefined, "not a family estimate");
             }
@@ -138,7 +139,7 @@ test("a price that ends on a day, with the clock either side: spend, the budget 
             }
             // The budget's ledger keeps which requests and says so.
             const p = periodSpend("day", now, home);
-            near(p.usd, SOL, "budget");
+            near(p.usd, changed ? SOL_THEN : SOL, "budget");
             const b = { usd: 50, period: "day", block: false, at: now };
             const status = renderBudgetStatus(b, p, true);
             if (changed)

@@ -1,0 +1,59 @@
+name: Feedback
+description: Tried context-doctor? Tell us what it found, what was unclear, or what you wanted it to do. Two minutes.
+title: "Feedback: "
+labels: [feedback]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for trying it. Short answers are fine, and every field is optional. Paste totals only: no prompts, paths or transcripts.
+  - type: dropdown
+    id: uses
+    attributes:
+      label: Where do you use AI coding tools?
+      multiple: true
+      options:
+        - Claude Code in a terminal or IDE
+        - Claude Code in the Desktop app
+        - Claude Desktop / claude.ai chat
+        - Codex
+        - Cursor
+        - Gemini CLI
+        - GitHub Copilot
+        - My own app on an LLM API
+        - Other
+  - type: dropdown
+    id: ran
+    attributes:
+      label: What did you run?
+      multiple: true
+      options:
+        - npx context-doctor (the one-command check)
+        - savings
+        - spend
+        - limits
+        - fix
+        - autopilot
+        - the Claude Code plugin
+        - the MCP server
+        - the proxy
+        - something else
+  - type: textarea
+    id: found
+    attributes:
+      label: What did it tell you?
+      description: The headline numbers are enough, e.g. "savings said $40 a month, mostly cold returns".
+  - type: textarea
+    id: unclear
+    attributes:
+      label: Anything wrong, confusing or missing?
+      description: A number that looked off, a word you did not understand, a step that failed.
+  - type: textarea
+    id: wish
+    attributes:
+      label: What would make it worth keeping installed?
+  - type: input
+    id: version
+    attributes:
+      label: Version (optional)
+      description: "`npx context-doctor --version`"
