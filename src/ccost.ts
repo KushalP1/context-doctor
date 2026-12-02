@@ -11,7 +11,9 @@
  * compaction's own request (which context-doctor estimates, compactcost.ts),
  * the small requests it makes on its own (titles and the like, on a Haiku),
  * web searches at their fee, and from Claude Code 2.1.325 other mods' own
- * model calls.
+ * model calls. A session Claude Code carried into a new one hands the new
+ * one its start and its total (continuedSessions): the new session is
+ * compared from where the old one's record ends, the old total left out.
  *
  * So it is the check ROADMAP K2 waited on the mod for, read from what is
  * already on disk: per session, its last `cost-state` against our price of
@@ -28,10 +30,11 @@
  * the comparison `spend`, `session` and `doctor` show.
  */
 
-import { basename } from "node:path";
+import { readdirSync, statSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { requestCost, type RecordedUsage } from "./pricing.js";
 import { realModel } from "./tokens.js";
-import { rowsOf } from "./scan.js";
+import { rowsOf, type Extractor } from "./scan.js";
 import { USAGE_ROWS } from "./limits.js";
 import type { SpendItem } from "./spend.js";
 import { subagentFiles } from "./subagents.js";
@@ -94,13 +97,14 @@ export function refusalRecord(e: any): { type: "refusal"; model: string; timesta
   return { type: "refusal", model: e.originalModel.slice(0, 100), ...(typeof e.timestamp === "string" ? { timestamp: e.timestamp } : {}) };
 }
 
-/** A transcript's last `cost-state`, the time of the last reply before it (what it covers), and the declined requests before it, by model. */
-export function lastCostState(rows: unknown[]): { cs: CostStateRecord; to: number; first?: number; declined: Record<string, number> } | undefined {
-  let cs: CostStateRecord | undefined, to = NaN, last = NaN, first: number | undefined;
+/** A transcript's last `cost-state`, the time of the last reply before it (what it covers), its first `cost-state` (`firstCs`), and the declined requests before the last, by model. */
+export function lastCostState(rows: unknown[]): { cs: CostStateRecord; to: number; first?: number; firstCs: CostStateRecord; declined: Record<string, number> } | undefined {
+  let cs: CostStateRecord | undefined, firstCs: CostStateRecord | undefined, to = NaN, last = NaN, first: number | undefined;
   let declined: Record<string, number> = {}, pending: Record<string, number> = {};
   for (const r of rows as Array<Record<string, any>>) {
     if (r?.type === "cost-state") {
       cs = r as CostStateRecord;
+      firstCs ??= cs;
       to = last;
       for (const [m, n] of Object.entries(pending)) declined[m] = (declined[m] ?? 0) + n;
       pending = {};
@@ -113,7 +117,109 @@ export function lastCostState(rows: unknown[]): { cs: CostStateRecord; to: numbe
     last = ts;
     if (first === undefined) first = ts;
   }
-  return cs && Number.isFinite(to) ? { cs, to, ...(first !== undefined ? { first } : {}), declined } : undefined;
+  return cs && firstCs && Number.isFinite(to) ? { cs, to, ...(first !== undefined ? { first } : {}), firstCs, declined } : undefined;
+}
+
+/**
+ * Which session continues which (ROADMAP K2). When Claude Code carries a
+ * conversation into a new session (on the author's machine, the Desktop
+ * app: the new transcript starts with a copy of the old one's rows since
+ * its last compaction, the same row ids), it restores the old session's
+ * cost-state with it: the same `startTime`, and a first total that starts
+ * from the old session's last. Compared on its own, the new session's
+ * figure then holds the old one's whole cost a second time (on the author's
+ * machine $219 of a $322 session, most of `doctor`'s -12% gap in 0.55.0).
+ * Of the sessions given, by name: the one each continues. A session
+ * continues another with the same start when that one's record ends first,
+ * its last total is at most this one's first total (the largest such, so in
+ * a chain the latest link), and this one has no reply of its own (`ownBefore`:
+ * not a copy of that one's) before that one's record ends. That last test
+ * keeps out sessions run side by side: on the author's machine agent runs
+ * started together share a `startTime` to the millisecond, each with its own
+ * total (its own requests, priced as ours to the cent), and the smaller
+ * total is below the larger by chance.
+ */
+export function continuedSessions(
+  recs: Array<{ session: string; start?: number; first: number; last: number; to: number }>,
+  ownBefore: (later: string, earlier: string, at: number) => boolean = () => false,
+): Map<string, string> {
+  const byStart = new Map<number, typeof recs>();
+  for (const r of recs) if (r.start !== undefined) (byStart.get(r.start) ?? byStart.set(r.start, []).get(r.start)!).push(r);
+  const out = new Map<string, string>();
+  for (const group of byStart.values()) {
+    if (group.length < 2) continue;
+    for (const r of group) {
+      let best: (typeof recs)[number] | undefined;
+      for (const e of group) {
+        if (e === r || e.to >= r.to || e.last > r.first + 1e-9) continue;
+        if (best && (e.last < best.last || (e.last === best.last && e.to <= best.to))) continue;
+        if (ownBefore(r.session, e.session, e.to)) continue;
+        best = e;
+      }
+      if (best) out.set(r.session, best.session);
+    }
+  }
+  return out;
+}
+
+/** Whether `later`'s rows have a reply at or before `at` that is not one of `earlier`'s (by row id or the reply's message id). */
+export function ownReplyBefore(later: unknown[], earlier: unknown[], at: number): boolean {
+  let ids: Set<string> | undefined;
+  for (const r of later as Array<Record<string, any>>) {
+    if (r?.type !== "assistant") continue;
+    const ts = Date.parse(String(r.timestamp ?? ""));
+    if (!(ts <= at)) continue;
+    if (!ids) {
+      ids = new Set<string>();
+      for (const e of earlier as Array<Record<string, any>>) {
+        if (e?.type !== "assistant") continue;
+        if (typeof e.uuid === "string") ids.add(e.uuid);
+        if (typeof e.message?.id === "string") ids.add(e.message.id);
+      }
+    }
+    if (!(typeof r.uuid === "string" && ids.has(r.uuid)) && !(typeof r.message?.id === "string" && ids.has(r.message.id))) return true;
+  }
+  return false;
+}
+
+/** A cost-state less the one it carried over (continuedSessions): its total and each model's line, never below zero. */
+export function lessCarried(cs: CostStateRecord, carried: CostStateRecord): CostStateRecord {
+  const models: Record<string, CcModel> = {};
+  for (const [m, v] of Object.entries(cs.models)) {
+    const c = carried.models[m];
+    const line: CcModel = c
+      ? {
+        usd: Math.max(0, v.usd - c.usd), input: Math.max(0, v.input - c.input), output: Math.max(0, v.output - c.output), read: Math.max(0, v.read - c.read), write: Math.max(0, v.write - c.write),
+        write1h: Math.max(0, v.write1h - c.write1h), write5m: Math.max(0, v.write5m - c.write5m), searches: Math.max(0, v.searches - c.searches),
+      }
+      : v;
+    if (line.usd > 0 || line.input + line.output + line.read + line.write > 0) models[m] = line;
+  }
+  return { ...cs, usd: Math.max(0, cs.usd - carried.usd), models };
+}
+
+/** A transcript's titles, as the scan keeps them: each change of the one the user set (`custom-title`) or Claude Code wrote (`ai-title`). */
+export const TITLE_ROWS: Extractor<{ last?: string }> = {
+  id: "title.1",
+  init: () => ({}),
+  line(line, row, out, st) {
+    if (!line.includes('"custom-title"') && !line.includes('"ai-title"')) return;
+    let e: Record<string, any>;
+    try { e = row(); } catch { return; }
+    const t = e?.type === "custom-title" ? e.customTitle : e?.type === "ai-title" ? e.aiTitle : undefined;
+    if (typeof t !== "string" || !t.trim()) return;
+    const key = `${e.type}\n${t.trim().slice(0, 120)}`;
+    if (st.last === key) return; // Claude Code writes the same title again on every turn
+    st.last = key;
+    out.push({ type: e.type, title: t.trim().slice(0, 120) });
+  },
+};
+
+/** A transcript's title as Claude Code shows it: the last one the user set, else the last it wrote itself; undefined when none. */
+export function sessionTitle(path: string): string | undefined {
+  let rows: Array<{ type: string; title: string }>;
+  try { rows = rowsOf(path, TITLE_ROWS); } catch { return undefined; }
+  return rows.filter((r) => r.type === "custom-title").pop()?.title ?? rows.filter((r) => r.type === "ai-title").pop()?.title;
 }
 
 /** One model's two figures in a comparison. */
@@ -157,6 +263,12 @@ export interface SessionGap {
   stalled?: number;
   version?: string;
   unknown?: true;
+  /**
+   * The session it continues (continuedSessions): Claude Code's figure here
+   * started from that one's total, which is taken out of `ccUsd` (and of
+   * each model's line), and the span starts where that one's record ends.
+   */
+  continued?: { session: string; title?: string; usd: number };
   models: ModelGap[];
 }
 
@@ -275,30 +387,90 @@ export function stalledRetries(files: string[], from: number, to: number): numbe
  * our requests both fall inside [`since`, `until`]: `items` are spend's
  * Claude Code items (each request once, its session the transcript's name).
  * A session whose last record starts after its first reply (a record that
- * restarted on resume) is compared from where the record starts.
+ * restarted on resume) is compared from where the record starts. A session
+ * that continues another of `tops` (continuedSessions) is compared from
+ * where that one's record ends, with that one's total taken out of its
+ * figure; the requests its transcript repeats from that one (copies, which
+ * spend counts once, in whichever transcript it read first) count for that
+ * one.
  */
 export function compareSessions(tops: string[], items: SpendItem[], since = -Infinity, until = Infinity): SessionGap[] {
   const bySession = new Map<string, SpendItem[]>();
   for (const it of items) if (it.tool === "claude") (bySession.get(it.session) ?? bySession.set(it.session, []).get(it.session)!).push(it);
-  const out: SessionGap[] = [];
+  const recs: Array<{ top: string; session: string; rec: NonNullable<ReturnType<typeof lastCostState>> }> = [];
   for (const top of tops) {
     let rec;
     try { rec = lastCostState(rowsOf(top, USAGE_ROWS)); } catch { continue; }
-    if (!rec) continue;
+    if (rec) recs.push({ top, session: basename(top, ".jsonl"), rec });
+  }
+  const bySessionRec = new Map(recs.map((r) => [r.session, r]));
+  const continues = continuedSessions(
+    recs.map((r) => ({ session: r.session, start: r.rec.cs.start, first: r.rec.firstCs.usd, last: r.rec.cs.usd, to: r.rec.to })),
+    (later, earlier, at) => {
+      try { return ownReplyBefore(rowsOf(bySessionRec.get(later)!.top, USAGE_ROWS), rowsOf(bySessionRec.get(earlier)!.top, USAGE_ROWS), at); } catch { return true; }
+    },
+  );
+  const out: SessionGap[] = [];
+  for (const { top, session, rec } of recs) {
+    const prev = continues.has(session) ? bySessionRec.get(continues.get(session)!) : undefined;
     // From its start, which Claude Code sets a second or so before the first reply; a record that
-    // restarted later (a resume that did not restore it) covers only from its own start.
-    const start = rec.cs.start !== undefined && rec.first !== undefined && rec.cs.start > rec.first + 60_000 ? rec.cs.start : Math.min(rec.cs.start ?? Infinity, rec.first ?? rec.to);
+    // restarted later (a resume that did not restore it) covers only from its own start; a session
+    // that continues another, from just after that one's record ends.
+    const start = prev ? prev.rec.to + 1
+      : rec.cs.start !== undefined && rec.first !== undefined && rec.cs.start > rec.first + 60_000 ? rec.cs.start : Math.min(rec.cs.start ?? Infinity, rec.first ?? rec.to);
     if (start < since || rec.to > until) continue;
-    const session = basename(top, ".jsonl");
-    const mine = (bySession.get(session) ?? []).filter((it) => it.ts >= start - 1000 && it.ts <= rec.to);
-    const g = sessionGap(session, rec.cs, mine, start, rec.to, rec.declined);
-    const stalled = stalledRetries([top, ...subagentFiles(top).map((f) => f.file)], start - 1000, rec.to);
+    const lo = prev ? start : start - 1000;
+    const mine = (bySession.get(session) ?? []).filter((it) => it.ts >= lo && it.ts <= rec.to);
+    // The copies of this session's requests that a session continuing it holds, where spend counted them there.
+    for (const [later, from] of continues) if (from === session) mine.push(...(bySession.get(later) ?? []).filter((it) => it.ts >= lo && it.ts <= rec.to));
+    let cs = rec.cs, declined = rec.declined;
+    if (prev) {
+      cs = lessCarried(rec.cs, prev.rec.cs);
+      declined = Object.fromEntries(Object.entries(rec.declined).map(([m, n]) => [m, n - (prev.rec.declined[m] ?? 0)]).filter(([, n]) => (n as number) > 0));
+    }
+    const g = sessionGap(session, cs, mine, start, rec.to, declined);
+    if (prev) {
+      const title = sessionTitle(prev.top);
+      g.continued = { session: prev.session, ...(title ? { title } : {}), usd: prev.rec.cs.usd };
+    }
+    const stalled = stalledRetries([top, ...subagentFiles(top).map((f) => f.file)], lo, rec.to);
     if (stalled) g.stalled = stalled;
-    const ends = turnEnds(rowsOf(top, USAGE_ROWS), start - 1000, rec.to);
+    const ends = turnEnds(rowsOf(top, USAGE_ROWS), lo, rec.to);
     if (ends.n) g.turnEnds = ends;
     out.push(g);
   }
   return out.sort((a, b) => b.ccUsd - a.ccUsd);
+}
+
+/**
+ * The transcripts beside `top` (the same project folder) that may hold a
+ * session it continues (continuedSessions): written to since its record's
+ * start, and, where the file system keeps a creation time, created no later
+ * than `top` (the earlier session began first). `session` passes them to
+ * compareSessions with `top`, so one session's comparison says what it
+ * continued too. None when `top`'s record has no start.
+ */
+export function continuationPeers(top: string): string[] {
+  let rec;
+  try { rec = lastCostState(rowsOf(top, USAGE_ROWS)); } catch { return []; }
+  const start = rec?.cs.start;
+  if (start === undefined) return [];
+  const dir = dirname(top);
+  let names: string[], born: number;
+  try { names = readdirSync(dir); born = statSync(top).birthtimeMs; } catch { return []; }
+  const out: string[] = [];
+  for (const n of names) {
+    if (!n.endsWith(".jsonl")) continue;
+    const p = join(dir, n);
+    if (p === top) continue;
+    try {
+      const st = statSync(p);
+      if (!st.isFile() || st.mtimeMs < start) continue;
+      if (born > 0 && st.birthtimeMs > born) continue;
+    } catch { continue; }
+    out.push(p);
+  }
+  return out;
 }
 
 /** One session's figures, from Claude Code's record and our items over the same span. */
@@ -376,6 +548,17 @@ export function suggestionsInGap(sessions: SessionGap[]): { n: number; usd: numb
   return { n, usd, turnEnds, sessions: withAny };
 }
 
+/** The sessions that continued another (continuedSessions), in words: what Claude Code carried into them, left out. Undefined when none. */
+export function continuedText(sessions: SessionGap[]): string | undefined {
+  const cont = sessions.filter((s) => s.continued);
+  if (!cont.length) return undefined;
+  const name = (c: NonNullable<SessionGap["continued"]>) => (c.title ? `"${c.title}" (${c.session.slice(0, 8)})` : c.session.slice(0, 8));
+  const carried = cont.reduce((n, s) => n + s.continued!.usd, 0);
+  return cont.length === 1
+    ? `Session ${cont[0].session.slice(0, 8)} continued from ${name(cont[0].continued!)}: Claude Code's figure for it started at that session's ${usd(carried)}, left out here so it is not counted twice`
+    : `${cont.length} sessions continued from others (${list(cont.map((s) => name(s.continued!)))}): Claude Code's figures for them started at those sessions' totals, ${usd(carried)} in all, left out here so they are not counted twice`;
+}
+
 /** What the gap is made of, in words, largest part first: what Claude Code's figure holds more (or less) than ours, and why. */
 export function gapText(sessions: SessionGap[]): string[] {
   const p = gapParts(sessions);
@@ -402,6 +585,8 @@ export function gapText(sessions: SessionGap[]): string[] {
   }
   if (Math.abs(p.priceUsd) >= 0.005) parts.push([p.priceUsd, `Its prices come to ${more(p.priceUsd)} than ours on its own tokens (its price table, fast mode, a long prompt's tier, contracted rates)`]);
   const lines = parts.sort((a, b) => Math.abs(b[0]) - Math.abs(a[0])).map(([, t]) => t);
+  const cont = continuedText(sessions);
+  if (cont) lines.push(cont);
   if (sessions.some((s) => versionAtLeast(s.version, MODS_COUNTED_FROM))) lines.push(`From Claude Code ${MODS_COUNTED_FROM} its figure also counts other mods' own model calls, in the parts above`);
   if (sessions.some((s) => s.unknown)) lines.push("Claude Code said it had no price for some model: its figure leaves that model out");
   return lines;
@@ -438,10 +623,11 @@ export function comparisonCheck(sessions: SessionGap[], days: number): { label: 
   const cc = worth.reduce((n, s) => n + s.ccUsd, 0), ours = worth.reduce((n, s) => n + s.ourUsd, 0);
   const gap = (ours - cc) / cc;
   const within = worth.filter((s) => Math.abs((s.ourUsd - s.ccUsd) / s.ccUsd) <= CC_GAP_TARGET).length;
-  const head = `${usd(ours)} against Claude Code's ${usd(cc)} (${pct(gap)}) on ${worth.length} session${worth.length === 1 ? "" : "s"} of the last ${days} days (its cost-state records); ${within} within ${CC_GAP_TARGET * 100}%`;
+  const cont = continuedText(worth);
+  const head = `${usd(ours)} against Claude Code's ${usd(cc)} (${pct(gap)}) on ${worth.length} session${worth.length === 1 ? "" : "s"} of the last ${days} days (its cost-state records); ${within} within ${CC_GAP_TARGET * 100}%${cont ? `. ${cont}` : ""}`;
   if (Math.abs(gap) <= CC_GAP_TARGET) return { label, status: "ok", detail: head };
   // The biggest part only, and where the rest is: every part on one doctor line was a paragraph nobody could act on.
-  const parts = gapText(worth);
+  const parts = gapText(worth).filter((t) => t !== cont);
   const rest = parts.length > 1 ? ` context-doctor spend lists the other ${parts.length - 1} part${parts.length === 2 ? "" : "s"}.` : "";
   return { label, status: "warn", detail: `${head}. Most of the gap: ${parts[0] ?? "not taken apart"}.${rest}` };
 }

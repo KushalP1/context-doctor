@@ -54,7 +54,7 @@ import { opencodeCalls } from "./opencode.js";
 import { clineCalls } from "./cline.js";
 import { addModifiers, isUnbilledModel, NO_MODIFIERS, openAIUsage, priceChangedText, priceEndWord, requestCost } from "./pricing.js";
 import { managedSourcesLine, orgRates, orgRatesLine, priceBasis } from "./orgrates.js";
-import { compareSessions, renderComparison } from "./ccost.js";
+import { compareSessions, continuationPeers, renderComparison } from "./ccost.js";
 import { AT_LIST_PRICES, cacheCredits, cacheStretchLine, creditsInputs, creditsOf, nothingPast, whenText } from "./credits.js";
 /**
  * What spend's dollars are: each request as it was billed (its tier, fast mode,
@@ -775,12 +775,15 @@ function claudeProgressSummaries(since, until, tops, o) {
 export const MAX_SPEND_DAYS = 3650;
 /**
  * One Claude Code session's comparison with Claude Code's own figure (ccost.ts):
- * its transcript and its subagents', to its last `cost-state`. Undefined when
- * it has none, or cannot be read.
+ * its transcript and its subagents', to its last `cost-state`; when it
+ * continues another session of its folder (ccost.ts continuedSessions), from
+ * where that one's record ends, its total left out. Undefined when it has
+ * none, or cannot be read.
  */
 export function claudeCodeSession(top) {
     try {
-        return compareSessions([top], claudeSpend(0, Infinity, [top]))[0];
+        const session = basename(top, ".jsonl");
+        return compareSessions([top, ...continuationPeers(top)], claudeSpend(0, Infinity, [top])).find((g) => g.session === session);
     }
     catch {
         return undefined;

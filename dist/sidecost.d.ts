@@ -21,7 +21,12 @@
  * they ask (their entrypoint starts "sdk"). Not counted in any total: on the
  * author's last 30 days whole Desktop sessions sent none (every turn typed by
  * a person), so whether one was sent is in no file; ccost.ts names them in
- * the gap, as many as Claude Code's input beyond ours has room for.
+ * the gap, as many as Claude Code's input beyond ours has room for. In a
+ * session that continues another (ccost.ts continuedSessions) that room and
+ * the turn ends are counted only from where the other's record ends: the
+ * input Claude Code carried over, and the turns the new transcript copies,
+ * made room for suggestions no one was sent (4 of 409 in 0.55.0's `fix` on
+ * the author's 30 days).
  *
  * Unsettled subagent output. Claude Code 2.1.284 to 2.1.299 wrote a
  * subagent's reply rows as it streamed and never wrote the last one: no row
