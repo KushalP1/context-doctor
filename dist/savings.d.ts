@@ -63,6 +63,8 @@ export interface SavingsReport {
     worse: number;
     /** Autopilot's share in sessions it can actually reach. */
     reachableUsd: number;
+    /** The tokens it would not have sent in those same sessions (`savedTokens` is every session's). Absent in a report saved before K6. */
+    reachableTokens?: number;
     unreachableSessions: number;
     coldResumes: number;
     coldResumeNetUsd: number;

@@ -1983,13 +1983,14 @@ export function claudeWeeklyStatus(claude, now) {
     return weeklyStatus(s, week, silent, now);
 }
 /**
- * A silent meter in one line. In the per-window rows (UTC): "No weekly
- * reading after Nov 27 07:38 UTC (73%); the 5-hour meter rose 148 points
- * after it: about 96% (±1) by the reset, from the 5-hour exchange; an
- * estimate." Under the current window (local clock), the estimate is for now.
+ * A silent meter in one line. In the per-window rows: "No weekly reading
+ * after Nov 27 13:08 (73%); the 5-hour meter rose 148 points after it: about
+ * 96% (±1) by the reset, from the 5-hour exchange; an estimate." Under the
+ * current window (`local`), the estimate is for now. Local time, as the rest
+ * of the report; `utc` for `limits --report`, a block pasted for others.
  */
-export function silentLine(m, now, local = false) {
-    const when = local ? clock(m.at, now) : `${monthDay(m.at)} ${new Date(m.at).toISOString().slice(11, 16)} UTC`;
+export function silentLine(m, now, local = false, utc = false) {
+    const when = local ? clock(m.at, now) : utc ? `${monthDay(m.at, true)} ${new Date(m.at).toISOString().slice(11, 16)} UTC` : localMinute(m.at, false);
     const head = `No weekly reading ${local ? "since" : "after"} ${when} (${pts(m.pct)}%); the 5-hour meter rose ${pts(m.fiveRise)} points after it`;
     if (m.estimate === undefined || m.err === undefined)
         return `${head}, so the weekly is higher than its last reading says.`;
@@ -2135,9 +2136,28 @@ const pts = (v) => (v >= 10 ? Math.round(v).toString() : v >= 1 ? v.toFixed(1) :
  * Code), or the autopilot proxy (from the API's rate-limit headers).
  */
 export const HOW_TO_RECORD = "To record them: `context-doctor install` (the plugin's mod writes them after each turn, Claude Code 2.1.286+; `install --statusline` on older ones), or `context-doctor autopilot on` (its proxy reads them from the API's replies).";
-/** "2026-11-03" and "2026-11-03 14:00 UTC": the same date for whoever reads a pasted report. */
+/** "2026-11-03" and "2026-11-03 14:00 UTC": the same date for whoever reads a pasted report (`limits --report`). */
 const utcDay = (ms) => new Date(ms).toISOString().slice(0, 10);
 const utcMinute = (ms) => `${new Date(ms).toISOString().slice(0, 16).replace("T", " ")} UTC`;
+/** "2026-11-03", this computer's date: the report on screen keeps one clock, the local one, as every other command does. */
+const localDay = (ms) => {
+    const d = new Date(ms);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+};
+/** "Nov 30 16:25" (`year`: "2026-11-30 16:25"), local. */
+const localMinute = (ms, year = true) => {
+    const d = new Date(ms);
+    return `${year ? localDay(ms) : monthDay(ms)} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+};
+/** The local zone's short name, "GMT+5:30" or "UTC": said once, at the top of the report. */
+export function zoneName(at = Date.now()) {
+    try {
+        return new Intl.DateTimeFormat("en-US", { timeZoneName: "short" }).formatToParts(new Date(at)).find((p) => p.type === "timeZoneName")?.value ?? "local";
+    }
+    catch {
+        return "local";
+    }
+}
 /** "$25.10", "$4.02", "$130". */
 const dollars = (v) => (v >= 100 ? `$${Math.round(v)}` : `$${v.toFixed(2)}`);
 /** "21.0M", "450k". */
@@ -2157,13 +2177,14 @@ const comparable = (ws) => {
 };
 /** Two keys or more with a real share of the dollars: a split worth a line. */
 const mixed = (list) => list.filter((t) => t.share >= MIN_KEY_SHARE).length >= 2;
-/** A move in words: when, from what to what, how many times, and the Claude Code versions either side. */
-function changeLine(c) {
+/** A move in words: when, from what to what, how many times, and the Claude Code versions either side. Local time; `utc` for `limits --report`. */
+function changeLine(c, utc = false) {
+    const minute = utc ? utcMinute : localMinute;
     const when = c.kind === "reset"
         ? c.prevEnd !== undefined && Math.abs(c.prevEnd - c.at) > SAME_RESET_MS
-            ? `between the reset of ${utcMinute(c.prevEnd)} and the window from ${utcMinute(c.at)}`
-            : `at the reset of ${utcMinute(c.at)}`
-        : `within the window, around ${utcMinute(c.at)}`;
+            ? `between the reset of ${minute(c.prevEnd)} and the window from ${minute(c.at)}`
+            : `at the reset of ${minute(c.at)}`
+        : `within the window, around ${minute(c.at)}`;
     const move = (f) => (f < 1 ? `${(1 / f).toFixed(1)}x less use per 1%` : `${f.toFixed(1)}x more use per 1%`);
     const drains = (f) => (f < 1 ? "the limit drains faster" : "the limit drains slower");
     const tok = c.tokensPerPctBefore !== undefined && c.tokensPerPctAfter !== undefined ? `; tokens per 1% ${tokenCount(c.tokensPerPctBefore)} to ${tokenCount(c.tokensPerPctAfter)}` : "";
@@ -2190,8 +2211,8 @@ function changeLine(c) {
     }
     return `${head} (${move(c.factor)}). Part of it is your model mix: ${used}${per}${predicted}. Beyond the mix, per model, 1% buys ${move(r).replace(" per 1%", "")}: ${drains(r)}${tok}${ver}.`;
 }
-/** "Nov 16", in UTC like the report's other dates. */
-const monthDay = (ms) => new Date(ms).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
+/** "Nov 16", local like the report's other dates (`utc` for `limits --report`). */
+const monthDay = (ms, utc = false) => new Date(ms).toLocaleDateString("en-US", { month: "short", day: "numeric", ...(utc ? { timeZone: "UTC" } : {}) });
 const tenth = (v) => (Math.round(v * 10) / 10).toFixed(1);
 /**
  * The exchange in one line: what a full 5-hour window costs of the weekly
@@ -2239,7 +2260,8 @@ function splitLine(list) {
  * on usage credits (credits.ts creditsNowLine), under that window.
  */
 export function renderLimits(r, pastLimit = [], ahead, onCredits) {
-    const out = ["USAGE LIMITS", "═".repeat(60)];
+    // One clock throughout, this computer's, as every other command: said once, here.
+    const out = [`USAGE LIMITS (times are local, ${zoneName(r.now)})`, "═".repeat(60)];
     if (!r.windows.length && !r.resets.length) {
         out.push(`No limit readings yet. ${HOW_TO_RECORD}`, "", `Claude readings are kept in ${r.claudeLog.replace(homedir(), "~")}; Codex's are read from ~/.codex/sessions (none in the period).`);
         // Claude Code's cache can show a limit ran out with no reading at all (credits.ts cacheStretchesOf).
@@ -2303,10 +2325,10 @@ export function renderLimits(r, pastLimit = [], ahead, onCredits) {
         out.push("", "Past your plan's limit: usage credits", "─".repeat(60), ...pastLimit);
     }
     if (r.resets.length) {
-        out.push("", "Each weekly (or longer) window, reset to reset: API-equivalent use per 1% (UTC dates)");
+        out.push("", "Each weekly (or longer) window, reset to reset: API-equivalent use per 1%");
         out.push("─".repeat(60));
         for (const w of r.resets) {
-            const head = `${w.label}, ${utcDay(w.start)} to ${utcDay(w.resetsAt)}${w.current ? " (now)" : ""}: ${pts(w.pctUsed)}% used`;
+            const head = `${w.label}, ${localDay(w.start)} to ${localDay(w.resetsAt)}${w.current ? " (now)" : ""}: ${pts(w.pctUsed)}% used`;
             if (w.usdPerPct !== undefined && !w.why)
                 out.push(`${head}; ${dollars(w.usdPerPct)} per 1%${plusMinus(w.relSe)}, ${tokenCount(w.tokensPerPct ?? 0)} tokens per 1%`);
             else
@@ -2388,7 +2410,7 @@ export function renderLimitsReport(r) {
         out.push("");
         out.push(r.changes.length ? "**What 1% buys moved:**" : comparable(r.resets) ? "**What 1% buys:** no move of 1.5x or more beyond the error between these windows." : "**What 1% buys:** fewer than two windows with a figure, nothing to compare yet.");
         for (const c of r.changes)
-            out.push(`- ${changeLine(c)}`);
+            out.push(`- ${changeLine(c, true)}`);
         const splits = r.resets.flatMap((w) => {
             const lines = [];
             const ep = splitLine(w.byEntrypoint), md = splitLine(w.byModel);
@@ -2404,7 +2426,7 @@ export function renderLimitsReport(r) {
             out.push("", "**Per entrypoint and model** (each one's own $ per 1%, where the stretches tell them apart):", ...splits);
         const silent = r.resets.filter((w) => w.silent);
         if (silent.length)
-            out.push("", ...silent.map((w) => `- ${utcDay(w.start)} to ${utcDay(w.resetsAt)}: ${silentLine(w.silent, r.now)}`));
+            out.push("", ...silent.map((w) => `- ${utcDay(w.start)} to ${utcDay(w.resetsAt)}: ${silentLine(w.silent, r.now, false, true)}`));
         const thin = r.resets.filter((w) => w.why);
         if (thin.length)
             out.push("", ...thin.map((w) => `- No figure for ${utcDay(w.start)} to ${utcDay(w.resetsAt)}: ${w.why}.`));

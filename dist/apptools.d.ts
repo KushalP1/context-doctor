@@ -82,10 +82,24 @@ export declare function movedSessions(lines: ToolsLine[]): {
     servers: string[];
 };
 /**
- * `doctor`'s line: the servers the newest Desktop session handed the mod,
- * their type, and what desktop-tools-defer would do with them. A fact, not a
- * fault. Undefined when the mod recorded no Desktop session.
+ * `doctor`'s line: how many servers the newest Desktop session handed the
+ * mod, how many of them Claude Code already keeps behind tool search, and
+ * the few sent whole, by name (the only ones worth a look), with what
+ * desktop-tools-defer would do with them. It listed every server with its
+ * type and placement: on the author's machine 26 of them in ~1,800
+ * characters, seven as bare connector ids. `names`: a connector's id to the
+ * name the person gave it (appConnectorNames); an id with none reads as
+ * "connector <first 8>". A fact, not a fault. Undefined when the mod
+ * recorded no Desktop session.
  */
-export declare function appToolsCheckText(lines: ToolsLine[]): string | undefined;
+export declare function appToolsCheckText(lines: ToolsLine[], names?: ReadonlyMap<string, string>): string | undefined;
+/**
+ * The names the person's claude.ai connectors carry, by the id Claude Code
+ * names their server with: from the Desktop app's own session records
+ * (`claude-code-sessions/<account>/<org>/local_*.json`, each with
+ * `remoteMcpServersConfig: [{ uuid, name, url, tools }]`), the newest few
+ * only. Read-only; empty where there is no Desktop app or nothing to read.
+ */
+export declare function appConnectorNames(home?: string, roots?: string[]): Map<string, string>;
 /** The ledger's lines of the last `days`, never throwing. */
 export declare function recentToolLines(days?: number, now?: number, path?: string): ToolsLine[];

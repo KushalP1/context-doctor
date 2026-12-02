@@ -19,8 +19,11 @@ Input in your main conversations       $127   from your transcripts' usage
 
 2. Autopilot                          $3.64 (3%)
    Stale tool output cleared only when the cache is cold, so it never
-   costs more (0 sessions made more expensive); 2.2M tokens not sent.
-   Terminal and IDE sessions only; 1 desktop-app session not reachable.
+   costs more (0 sessions made more expensive).
+   It reaches terminal and IDE sessions only (6 of these 7): there,
+   2.2M tokens not sent, the $3.64 above. The other one ran in the
+   desktop app, which autopilot cannot reach, with nothing to clear
+   there either.
    Turn it on:  context-doctor autopilot on
 
 3. Compact earlier (400k window)     $13.31 (11%)

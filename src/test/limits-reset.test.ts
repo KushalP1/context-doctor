@@ -100,7 +100,10 @@ test("a planted 5x move at a reset is found, dated at that reset and reported; t
   assert.match(block, /| Claude 2026-10-20 to 2026-10-27 | /);
   assert.match(block, /weekly only \(no 5-hour window in the readings\)/);
   assert.match(block, /Claude Code versions: 2\.1\.321, 2\.1\.325/);
-  assert.match(renderLimits(report), /What 1% buys moved:\n  Claude weekly, at the reset of 2026-11-03 08:00 UTC/);
+  // On screen, the same moment in local time (the report's one clock).
+  const at = new Date(Date.parse("2026-11-03T08:00:00Z"));
+  const local = `${at.getFullYear()}-${String(at.getMonth() + 1).padStart(2, "0")}-${String(at.getDate()).padStart(2, "0")} ${String(at.getHours()).padStart(2, "0")}:${String(at.getMinutes()).padStart(2, "0")}`;
+  assert.ok(renderLimits(report).includes(`What 1% buys moved:\n  Claude weekly, at the reset of ${local}: 1% went`), renderLimits(report));
 });
 
 test("steady windows with noise report no move; a 5x move inside a window is dated at its stretch", () => {

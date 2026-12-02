@@ -363,7 +363,7 @@ export async function runHook(app) {
         // once in 516 cold returns: a 964k session compacted, then the reply
         // offered /compact on the fresh summary).
         let cold = withResumeVerdict(detectColdResume(transcriptPath), prev.rv);
-        if (cold && cold.tokens >= (autoCompactsAt(cold.model ?? input.model) ?? Infinity))
+        if (cold && cold.tokens >= (autoCompactsAt(cold.model ?? input.model, undefined, undefined, cold.claudeWindow) ?? Infinity))
             cold = undefined;
         let cr = prev.cr;
         if (cold && cold.lastReplyAt !== prev.cr) {

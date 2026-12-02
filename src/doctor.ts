@@ -43,7 +43,7 @@ import { compareSessions, comparisonCheck } from "./ccost.js";
 import { hasKnownPrice, isUnbilledModel, priceChangedText } from "./pricing.js";
 import { managedSourcesLine, orgRatesLine } from "./orgrates.js";
 import { uncachedCheck } from "./cachemisses.js";
-import { appToolsCheckText, recentToolLines } from "./apptools.js";
+import { appConnectorNames, appToolsCheckText, recentToolLines } from "./apptools.js";
 import { PROXY_VERSION } from "./proxy.js";
 
 function claudeDesktopConfigPath(): string {
@@ -493,11 +493,15 @@ export function extraUsageCheck(home?: string): Check | undefined {
 
 /**
  * The MCP servers the newest Desktop session handed context-doctor's mod
- * (apptools.ts), their type and placement, and what desktop-tools-defer
- * would do with them. A fact, not a fault: only when one is on file.
+ * (apptools.ts): counted, the ones sent whole named (a connector by the name
+ * the person gave it), and what desktop-tools-defer would do with them. A
+ * fact, not a fault: only when one is on file.
  */
-export function appToolsCheck(path?: string, now = Date.now()): Check | undefined {
-  const text = appToolsCheckText(recentToolLines(30, now, path));
+export function appToolsCheck(path?: string, now = Date.now(), home?: string): Check | undefined {
+  const lines = recentToolLines(30, now, path);
+  // The connectors' own names, read only when a server is named by a bare connector id.
+  const ids = lines.some((l) => l.servers.some((s) => /^[0-9a-f]{8}-[0-9a-f]{4}-/.test(s.server)));
+  const text = appToolsCheckText(lines, ids ? appConnectorNames(home) : undefined);
   return text ? { label: "Desktop app tools", status: "ok", detail: text } : undefined;
 }
 

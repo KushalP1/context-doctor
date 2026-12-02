@@ -28,12 +28,11 @@
  * effect is that one: sessions on those models are measured against it, and
  * what it saves is Claude Code's, not a lever of ours (ROADMAP K1).
  */
+import { CLAUDE_DEFAULT_WINDOW, DEFAULT_WINDOW_SINCE } from "./coldresume.js";
 export declare const MIN_WINDOW = 100000;
 export declare const MAX_WINDOW = 1000000;
-/** The Claude Code version whose own "auto" window is near 400k on most current 1M models (CHANGELOG, 2026-12-01). */
-export declare const DEFAULT_WINDOW_SINCE = "2.1.334";
-/** That window. */
-export declare const CLAUDE_DEFAULT_WINDOW = 400000;
+/** The Claude Code version whose own "auto" window is near 400k on most current 1M models, and that window (kept in coldresume.ts, which the hook loads). */
+export { CLAUDE_DEFAULT_WINDOW, DEFAULT_WINDOW_SINCE };
 /**
  * One auto compaction at the window: not written ahead while the person was
  * away (`precomputed: true`, 200k-650k in ~50 ms, another path), not an idle

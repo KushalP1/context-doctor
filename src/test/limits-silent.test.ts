@@ -65,7 +65,10 @@ test("a weekly that stops while the 5-hour rises: where it stopped, the rise aft
   assert.equal(m.fiveRise, 180, "three full 5-hour windows after the weekly's last reading, each from 0");
   assert.ok(Math.abs(m.estimate! - 60) < 2, String(m.estimate));
   assert.ok(m.err! > 0 && m.err! < 3, String(m.err));
-  assert.equal(silentLine(m, now), `No weekly reading after Nov 23 14:30 UTC (30%); the 5-hour meter rose 180 points after it: about ${Math.round(m.estimate!)}% (±${Math.max(1, Math.round(m.err!))}) by the reset, from the 5-hour exchange; an estimate.`);
+  // On screen in local time, as the rest of the report; in `limits --report` (pasted for others) in UTC.
+  const local = new Date(m.at), hhmm = `${String(local.getHours()).padStart(2, "0")}:${String(local.getMinutes()).padStart(2, "0")}`;
+  assert.ok(silentLine(m, now).startsWith(`No weekly reading after ${local.toLocaleDateString("en-US", { month: "short", day: "numeric" })} ${hhmm} (30%); `), silentLine(m, now));
+  assert.equal(silentLine(m, now, false, true), `No weekly reading after Nov 23 14:30 UTC (30%); the 5-hour meter rose 180 points after it: about ${Math.round(m.estimate!)}% (±${Math.max(1, Math.round(m.err!))}) by the reset, from the 5-hour exchange; an estimate.`);
   // No exchange worth quoting: the line says the weekly is higher, with no figure.
   assert.match(silentLine({ ...m, estimate: undefined, err: undefined }, now), /rose 180 points after it, so the weekly is higher than its last reading says\.$/);
   // Past 100%: said so, not "about 112%".
@@ -116,7 +119,8 @@ test("limits: the line under the window's row; while it runs, an estimate for no
   assert.ok(row.silent);
   const text = renderLimits(r);
   assert.match(text, /\n {2}No weekly reading since .+ \(10%\); the 5-hour meter rose \d+ points after it: about \d+% \(±\d+\) now, from the 5-hour exchange; an estimate\. No pace or run-out time from the old reading\.\n/);
-  assert.match(text, /\n {2}No weekly reading after .+ UTC \(10%\); the 5-hour meter rose \d+ points after it: about \d+% \(±\d+\) now, /);
+  assert.match(text, /\n {2}No weekly reading after [A-Z][a-z]{2} \d{1,2} \d\d:\d\d \(10%\); the 5-hour meter rose \d+ points after it: about \d+% \(±\d+\) now, /);
+  assert.ok(!/UTC/.test(text), "one clock on screen: local");
   assert.match(renderLimitsReport(r), /\n- \d{4}-\d\d-\d\d to \d{4}-\d\d-\d\d: No weekly reading after /);
   // The same readings with the weekly written throughout: no line, the pace as before.
   const full = join(dir, "full.jsonl");

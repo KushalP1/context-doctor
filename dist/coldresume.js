@@ -256,10 +256,20 @@ export function idleCompactMinTokens(env = process.env) {
  * so. Not a share of it: on the author's history, cold returns at 95-99% of
  * a 1M window went on for 2 to 51 requests before Claude Code compacted, so
  * an offer there still paid; the one that compacted on the spot came at 96%.
- * The note to the model covers that case instead. Undefined when
- * auto-compaction is off or the window is unknown.
+ * The note to the model covers that case instead.
+ *
+ * With no window set, `sessionWindow` is the one Claude Code has put this
+ * session on, when its transcript shows it (`ColdResume.claudeWindow`):
+ * Claude Code 2.1.334's own lower window (ROADMAP K1, K6). Not the model's
+ * list alone: 2.1.334 keeps a session that was already long when the lower
+ * window came in at its full window (on the author's machine, Dec 2 04:56
+ * UTC, a session at 860k on Opus 5.5 came back cold and was sent whole at
+ * 869k, 40 minutes after another session had compacted at 368k), so taking
+ * 400k for every 1M session would have silenced that offer.
+ *
+ * Undefined when auto-compaction is off or the window is unknown.
  */
-export function autoCompactsAt(model, home = homedir(), env = process.env) {
+export function autoCompactsAt(model, home = homedir(), env = process.env, sessionWindow) {
     if (env.DISABLE_AUTO_COMPACT || env.DISABLE_COMPACT)
         return undefined;
     let settings = {};
@@ -272,8 +282,34 @@ export function autoCompactsAt(model, home = homedir(), env = process.env) {
     const window = contextWindowFor(model);
     const fromEnv = Number(env.CLAUDE_CODE_AUTO_COMPACT_WINDOW);
     const set = fromEnv > 0 ? fromEnv : typeof settings.autoCompactWindow === "number" && settings.autoCompactWindow > 0 ? settings.autoCompactWindow : undefined;
-    const effective = set !== undefined ? Math.min(window ?? set, set) : window;
-    return effective;
+    if (set !== undefined)
+        return Math.min(window ?? set, set);
+    return sessionWindow !== undefined && sessionWindow > 0 ? Math.min(window ?? sessionWindow, sessionWindow) : window;
+}
+/** The Claude Code version whose own "auto" window is near 400k on most current 1M models (CHANGELOG, 2026-12-01). */
+export const DEFAULT_WINDOW_SINCE = "2.1.334";
+/** That window. */
+export const CLAUDE_DEFAULT_WINDOW = 400_000;
+/**
+ * A mid-work auto compaction in this band, on a 1M model, is at a window near
+ * 400k, not 1M (the author's: 368k on 2.1.334; every earlier one ~965k).
+ */
+export const NEAR_DEFAULT = [300_000, 450_000];
+/**
+ * A transcript row that shows Claude Code compacting at its own lower window
+ * (K1's test, per row): an automatic compaction on 2.1.334+, not written
+ * ahead while the person was away (`precomputed`), that read a context near
+ * 400k. Its window then, else undefined.
+ */
+export function lowerWindowCompaction(e) {
+    if (e?.type !== "system" || e.subtype !== "compact_boundary" || e.isSidechain)
+        return undefined;
+    const m = e.compactMetadata;
+    if (!m || m.trigger !== "auto" || m.precomputed === true || typeof m.preTokens !== "number")
+        return undefined;
+    if (m.preTokens < NEAR_DEFAULT[0] || m.preTokens > NEAR_DEFAULT[1] || !versionAtLeast(e.version, DEFAULT_WINDOW_SINCE))
+        return undefined;
+    return CLAUDE_DEFAULT_WINDOW;
 }
 /** Just past Claude Code's one-hour cache, as Claude Code's own idle clearing uses. */
 export const COLD_IDLE_MS = 65 * 60_000;
@@ -392,6 +428,16 @@ export function detectColdResume(path, now = Date.now(), idleMs, minTokens = COL
             const gate = idleMs ?? (ttl ?? HOUR_MS) + COLD_MARGIN_MS;
             if (idle < gate || tokens < minTokens)
                 return undefined;
+            // The window Claude Code put this session on, if the tail already read shows it compacting there (no further read).
+            let claudeWindow;
+            for (let j = i + 1; claudeWindow === undefined && j < lines.length; j++) {
+                if (!lines[j].includes('"compact_boundary"'))
+                    continue;
+                try {
+                    claudeWindow = lowerWindowCompaction(JSON.parse(lines[j]));
+                }
+                catch { /* partial line at the tail's start */ }
+            }
             const model = realModel(e.message?.model);
             // As the resuming request bills: fast mode and US-only as the last one recorded, its prompt's tier.
             const card = rateCard(model, u, now);
@@ -409,6 +455,7 @@ export function detectColdResume(path, now = Date.now(), idleMs, minTokens = COL
                 resumeUsd: p ? (tokens * writePerM(p, sessionWriteMultiplier(path))) / 1e6 : undefined,
                 perMessageUsd: p ? (tokens * p.cacheReadPerM) / 1e6 : undefined,
                 ttlMs: ttl ?? HOUR_MS,
+                ...(claudeWindow !== undefined ? { claudeWindow } : {}),
             };
         }
     }

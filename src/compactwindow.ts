@@ -40,7 +40,7 @@ import { backupOnce } from "./install.js";
 import { ABSENT, readSettings, setJsonPath, withSettingsLock, writeAtomic } from "./settingsedit.js";
 import { compactWindowOverrides, effectiveCompactWindow, settingsSources } from "./effective.js";
 import { withInvocation } from "./invocation.js";
-import { IDLE_COMPACT_AT, idleCompactMinTokens, isIdleCompactNotice, REQUEST_ROWS } from "./coldresume.js";
+import { CLAUDE_DEFAULT_WINDOW, DEFAULT_WINDOW_SINCE, NEAR_DEFAULT, IDLE_COMPACT_AT, idleCompactMinTokens, isIdleCompactNotice, REQUEST_ROWS } from "./coldresume.js";
 import { rowsOf } from "./scan.js";
 import { claudeDir, tilde } from "./claudedir.js";
 import { modelKey, readAppWindows, sameModel } from "./appwindow.js";
@@ -59,15 +59,8 @@ const TTL_MS = 3_600_000;
 export const MIN_WINDOW = 100_000;
 export const MAX_WINDOW = 1_000_000;
 
-/** The Claude Code version whose own "auto" window is near 400k on most current 1M models (CHANGELOG, 2026-12-01). */
-export const DEFAULT_WINDOW_SINCE = "2.1.334";
-/** That window. */
-export const CLAUDE_DEFAULT_WINDOW = 400_000;
-/**
- * A mid-work auto compaction in this band, on a 1M model, is at a window near
- * 400k, not 1M (the author's: 368k on 2.1.334; every earlier one ~965k).
- */
-const NEAR_DEFAULT = [300_000, 450_000] as const;
+/** The Claude Code version whose own "auto" window is near 400k on most current 1M models, and that window (kept in coldresume.ts, which the hook loads). */
+export { CLAUDE_DEFAULT_WINDOW, DEFAULT_WINDOW_SINCE };
 /** Claude Code compacts this far under its window (965k of 1M, 368k of 400k, measured). */
 const COMPACT_BUFFER = 32_000;
 /**

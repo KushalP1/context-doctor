@@ -405,6 +405,32 @@ export declare function collectSpend(days?: number, opts?: SpendOptions): {
 /** The last `days` days, every tool on this machine. A tool with nothing on disk is just absent. */
 export declare function spendReport(days?: number, opts?: SpendOptions): SpendReport;
 export declare const usd: (n: number) => string;
+/**
+ * `s` in at most `n` characters, cut in the middle: a folder's distinguishing
+ * part is usually its end ("…-20261201-022003-repo"), so both ends show. A
+ * cut lands on a "-" where one is near, so neither end starts mid-word.
+ */
+export declare function clipMiddle(s: string, n: number): string;
+/** A project row as `spend` lists it: one folder, or many folded into one (`folders`). */
+export interface ProjectLine extends SpendRow {
+    name: string;
+    folders?: number;
+}
+/**
+ * The project rows with one-off folders folded together. A batch of `claude
+ * -p` runs or a test harness makes a folder per run
+ * ("tech-…-agent-runs-cb001-…-20261130-231339-repo"), each one a project
+ * row: on the author's week, 171 of them listed as four identical cut-off
+ * names and "… and 167 more", $377 between them. Rows whose names share a
+ * prefix of FOLD_PREFIX+ characters (at a "-"), FOLD_MIN+ of them, splitting
+ * three or more ways right after it, and most of them generated past it
+ * fold into one row, "<prefix>*" with how many folders. A folder named
+ * exactly the prefix is a project of its own and stays. Folders of ordinary
+ * names (repos under one parent) do not fold: their names are not generated.
+ */
+export declare function foldProjects(rows: Array<SpendRow & {
+    project: string;
+}>): ProjectLine[];
 /** "fast mode +$4.10, US-only +$0.93, web searches $0.12 (12), long-prompt tier +$0.40": what each billing modifier added, the ones that added anything. */
 export declare function modifiersText(m: Modifiers): string;
 /**

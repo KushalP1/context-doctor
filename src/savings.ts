@@ -82,6 +82,8 @@ export interface SavingsReport {
   worse: number;
   /** Autopilot's share in sessions it can actually reach. */
   reachableUsd: number;
+  /** The tokens it would not have sent in those same sessions (`savedTokens` is every session's). Absent in a report saved before K6. */
+  reachableTokens?: number;
   unreachableSessions: number;
   coldResumes: number;
   coldResumeNetUsd: number;
@@ -400,6 +402,7 @@ export function estimateSavings(days = 30, options: AutoClearOptions = {}, paths
     savedPct,
     worse: sessions.filter((s) => s.savedPct < -1e-9).length,
     reachableUsd: sessions.filter((s) => s.autopilotReachable).reduce((n, s) => n + s.savedUsd, 0),
+    reachableTokens: sessions.filter((s) => s.autopilotReachable).reduce((n, s) => n + s.savedTokens, 0),
     unreachableSessions: sessions.filter((s) => !s.autopilotReachable).length,
     coldResumes: sum("coldResumes"),
     coldResumeNetUsd: sum("coldResumeNetUsd"),
@@ -481,10 +484,19 @@ export function renderSavings(r: SavingsReport, autopilotOn = false, cw?: Compac
     lines.push("   address, so the autopilot proxy cannot sit in front of them. In a");
     lines.push(`   terminal or an IDE they would have saved ${usd(r.savedUsd)} (${(r.savedPct * 100).toFixed(1)}%).`);
   } else {
+    // The dollars and the tokens cover the same sessions: the ones autopilot reaches. The rest are said apart.
+    const reach = n - r.unreachableSessions;
+    const reachTokens = r.reachableTokens ?? r.savedTokens;
     lines.push(`2. Autopilot                      ${usd(r.reachableUsd).padStart(9)}${pct(r.reachableUsd)}`);
     lines.push("   Stale tool output cleared only when the cache is cold, so it never");
-    lines.push(`   costs more (${r.worse} session${r.worse === 1 ? "" : "s"} made more expensive); ${tokens(r.savedTokens)} tokens not sent.`);
-    if (r.unreachableSessions > 0) lines.push(`   Terminal and IDE sessions only; ${r.unreachableSessions} desktop-app session${r.unreachableSessions === 1 ? "" : "s"} not reachable.`);
+    if (r.unreachableSessions === 0) lines.push(`   costs more (${r.worse} session${r.worse === 1 ? "" : "s"} made more expensive); ${tokens(reachTokens)} tokens not sent.`);
+    else {
+      lines.push(`   costs more (${r.worse} session${r.worse === 1 ? "" : "s"} made more expensive).`);
+      const away = Math.max(0, r.savedUsd - r.reachableUsd), awayTokens = Math.max(0, r.savedTokens - reachTokens);
+      const others = r.unreachableSessions === 1 ? "The other one" : `The other ${r.unreachableSessions}`;
+      const there = awayTokens > 0 ? `: there it would have been ${tokens(awayTokens)} tokens not sent, ${usd(away)}, not counted above.` : ", with nothing to clear there either.";
+      lines.push(...wrap(`It reaches terminal and IDE sessions only (${reach} of these ${n}): there, ${reachTokens > 0 ? `${tokens(reachTokens)} tokens not sent, the ${usd(r.reachableUsd)} above` : "nothing to clear"}. ${others} ran in the desktop app, which autopilot cannot reach${there}`, 66, "   "));
+    }
     if (!autopilotOn) lines.push("   Turn it on:  context-doctor autopilot on");
   }
   if (cw?.claudeDefault && cw.savedUsd < 1) {

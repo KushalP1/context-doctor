@@ -968,7 +968,88 @@ export const usd = (n: number) => (n >= 100 ? `$${Math.round(n).toLocaleString("
 const share = (part: number, whole: number) => (whole > 0 ? `${Math.round((part / whole) * 100)}%` : "");
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const shortDay = (day: string) => `${MONTHS[Number(day.slice(5, 7)) - 1]} ${day.slice(8, 10)}`;
-const clip = (s: string, n: number) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
+/**
+ * `s` in at most `n` characters, cut in the middle: a folder's distinguishing
+ * part is usually its end ("…-20261201-022003-repo"), so both ends show. A
+ * cut lands on a "-" where one is near, so neither end starts mid-word.
+ */
+export function clipMiddle(s: string, n: number): string {
+  if (s.length <= n) return s;
+  if (n < 8) return s.slice(0, n - 1) + "…";
+  const keep = n - 1;
+  let head = s.slice(0, Math.ceil(keep * 0.4));
+  const h = head.lastIndexOf("-");
+  if (h >= head.length / 2) head = head.slice(0, h);
+  let tail = s.slice(s.length - (keep - head.length));
+  const t = tail.indexOf("-");
+  if (t >= 0 && t < tail.length / 3) tail = tail.slice(t + 1);
+  return `${head}…${tail}`;
+}
+const clip = clipMiddle;
+
+/** A project row as `spend` lists it: one folder, or many folded into one (`folders`). */
+export interface ProjectLine extends SpendRow { name: string; folders?: number }
+
+/** Folders folded into one row: at least this many, under a shared name at least this long. */
+const FOLD_MIN = 5;
+const FOLD_PREFIX = 16;
+
+/**
+ * A folder's name past the shared part looks generated, as one-off run and
+ * temporary folders are: a run of 3+ digits (a date, a time, a number) or a
+ * token mixing letters and digits ("03t3yhdj", "cd94bb08").
+ */
+const generated = (rest: string) => /\d{3,}/.test(rest) || rest.split("-").some((t) => t.length >= 6 && /\d/.test(t) && /[a-z]/i.test(t));
+
+/**
+ * The project rows with one-off folders folded together. A batch of `claude
+ * -p` runs or a test harness makes a folder per run
+ * ("tech-…-agent-runs-cb001-…-20261130-231339-repo"), each one a project
+ * row: on the author's week, 171 of them listed as four identical cut-off
+ * names and "… and 167 more", $377 between them. Rows whose names share a
+ * prefix of FOLD_PREFIX+ characters (at a "-"), FOLD_MIN+ of them, splitting
+ * three or more ways right after it, and most of them generated past it
+ * fold into one row, "<prefix>*" with how many folders. A folder named
+ * exactly the prefix is a project of its own and stays. Folders of ordinary
+ * names (repos under one parent) do not fold: their names are not generated.
+ */
+export function foldProjects(rows: Array<SpendRow & { project: string }>): ProjectLine[] {
+  type Node = { names: number[]; kids: Map<string, Node>; ends: number[] };
+  const root: Node = { names: [], kids: new Map(), ends: [] };
+  rows.forEach((r, i) => {
+    let n = root;
+    for (const t of r.project.split("-")) {
+      n = n.kids.get(t) ?? n.kids.set(t, { names: [], kids: new Map(), ends: [] }).get(t)!;
+      n.names.push(i);
+    }
+    n.ends.push(i);
+  });
+  const folded = new Map<number, string>();
+  const visit = (n: Node, prefix: string) => {
+    if (n !== root) {
+      const below = n.names.filter((i) => !n.ends.includes(i));
+      const p = `${prefix}-`;
+      if (p.length >= FOLD_PREFIX && below.length >= FOLD_MIN && n.kids.size >= 3 && below.filter((i) => generated(rows[i].project.slice(p.length))).length * 3 >= below.length * 2) {
+        for (const i of below) folded.set(i, p);
+        return;
+      }
+    }
+    for (const [t, k] of n.kids) visit(k, n === root ? t : `${prefix}-${t}`);
+  };
+  visit(root, "");
+  const out: ProjectLine[] = [];
+  const groups = new Map<string, ProjectLine>();
+  rows.forEach((r, i) => {
+    const p = folded.get(i);
+    if (p === undefined) { out.push({ name: r.project, usd: r.usd, requests: r.requests, byTool: { ...r.byTool } }); return; }
+    const g = groups.get(p) ?? groups.set(p, { name: `${p}*`, usd: 0, requests: 0, byTool: {}, folders: 0 }).get(p)!;
+    g.usd += r.usd;
+    g.requests += r.requests;
+    g.folders! += 1;
+    for (const [t, v] of Object.entries(r.byTool) as Array<[Tool, number]>) g.byTool[t] = (g.byTool[t] ?? 0) + v;
+  });
+  return [...out, ...groups.values()].sort((a, b) => b.usd - a.usd || b.requests - a.requests);
+}
 
 /** "fast mode +$4.10, US-only +$0.93, web searches $0.12 (12), long-prompt tier +$0.40": what each billing modifier added, the ones that added anything. */
 export function modifiersText(m: Modifiers): string {
@@ -1035,7 +1116,11 @@ export function renderSpend(r: SpendReport, top = 8): string {
   const toolsOf = (byTool: Partial<Record<Tool, number>>) => (r.tools.length > 1 ? TOOLS.filter((t) => (byTool[t] ?? 0) > 0).map((t) => TOOL_NAME[t]).join(", ") : undefined);
   if (r.branches) list("By branch", r.branches.slice(0, top).map((b) => ({ name: `${b.repo} ${b.branch ?? "(no branch)"}`, usd: b.usd, tail: toolsOf(b.byTool) })), r.branches.length - top);
   else if (r.repos) list("By repository", r.repos.slice(0, top).map((p) => ({ name: p.repo, usd: p.usd, tail: toolsOf(p.byTool) })), r.repos.length - top);
-  else list("By project", r.projects.slice(0, top).map((p) => ({ name: p.project, usd: p.usd, tail: toolsOf(p.byTool) })), r.projects.length - top);
+  else {
+    // One-off run folders fold into one row each batch, its folder count beside it.
+    const projects = foldProjects(r.projects);
+    list("By project", projects.slice(0, top).map((p) => ({ name: p.name, usd: p.usd, tail: [p.folders ? `${p.folders.toLocaleString("en-US")} folders` : "", toolsOf(p.byTool) ?? ""].filter(Boolean).join("; ") || undefined })), projects.length - top);
+  }
   // A model with no list price reads "not priced", not a $0.00 that looks free.
   const unpricedModels = new Set(r.tools.flatMap((t) => t.unpricedModels));
   // One priced by its family's row reads as the estimate it is.

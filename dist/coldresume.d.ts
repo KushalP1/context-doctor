@@ -148,10 +148,36 @@ export declare function idleCompactMinTokens(env?: NodeJS.ProcessEnv): number;
  * so. Not a share of it: on the author's history, cold returns at 95-99% of
  * a 1M window went on for 2 to 51 requests before Claude Code compacted, so
  * an offer there still paid; the one that compacted on the spot came at 96%.
- * The note to the model covers that case instead. Undefined when
- * auto-compaction is off or the window is unknown.
+ * The note to the model covers that case instead.
+ *
+ * With no window set, `sessionWindow` is the one Claude Code has put this
+ * session on, when its transcript shows it (`ColdResume.claudeWindow`):
+ * Claude Code 2.1.334's own lower window (ROADMAP K1, K6). Not the model's
+ * list alone: 2.1.334 keeps a session that was already long when the lower
+ * window came in at its full window (on the author's machine, Dec 2 04:56
+ * UTC, a session at 860k on Opus 5.5 came back cold and was sent whole at
+ * 869k, 40 minutes after another session had compacted at 368k), so taking
+ * 400k for every 1M session would have silenced that offer.
+ *
+ * Undefined when auto-compaction is off or the window is unknown.
  */
-export declare function autoCompactsAt(model: string | undefined, home?: string, env?: NodeJS.ProcessEnv): number | undefined;
+export declare function autoCompactsAt(model: string | undefined, home?: string, env?: NodeJS.ProcessEnv, sessionWindow?: number): number | undefined;
+/** The Claude Code version whose own "auto" window is near 400k on most current 1M models (CHANGELOG, 2026-12-01). */
+export declare const DEFAULT_WINDOW_SINCE = "2.1.334";
+/** That window. */
+export declare const CLAUDE_DEFAULT_WINDOW = 400000;
+/**
+ * A mid-work auto compaction in this band, on a 1M model, is at a window near
+ * 400k, not 1M (the author's: 368k on 2.1.334; every earlier one ~965k).
+ */
+export declare const NEAR_DEFAULT: readonly [300000, 450000];
+/**
+ * A transcript row that shows Claude Code compacting at its own lower window
+ * (K1's test, per row): an automatic compaction on 2.1.334+, not written
+ * ahead while the person was away (`precomputed`), that read a context near
+ * 400k. Its window then, else undefined.
+ */
+export declare function lowerWindowCompaction(e: any): number | undefined;
 /** Just past Claude Code's one-hour cache, as Claude Code's own idle clearing uses. */
 export declare const COLD_IDLE_MS: number;
 /** Margin past a cache's lifetime before a return counts as cold. */
@@ -186,6 +212,12 @@ export interface ColdResume {
     claudeCodePriced?: boolean;
     /** How long the cache the last reply left behind lives, as the gate counted it. */
     ttlMs?: number;
+    /**
+     * The window Claude Code has put this session on, when the transcript's
+     * tail shows it compacting there before the last reply (Claude Code
+     * 2.1.334's lower window: lowerWindowCompaction); absent otherwise.
+     */
+    claudeWindow?: number;
 }
 /**
  * What Claude Code's SessionStart hook says on a resume (2.1.29x):

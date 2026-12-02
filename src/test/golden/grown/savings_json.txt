@@ -162,6 +162,7 @@
   "savedPct": 0.026753729285233164,
   "worse": 0,
   "reachableUsd": 3.639038450321738,
+  "reachableTokens": 2220983.340202406,
   "unreachableSessions": 1,
   "coldResumes": 13,
   "coldResumeNetUsd": 8.537577050000001,

@@ -679,12 +679,13 @@ export declare function paceCheckLine(c: PaceCheck): string;
 /** Claude's weekly window from its readings (30 days of them for the pace check), as `limits` shows it: for the credits line outside `limits`. */
 export declare function claudeWeeklyStatus(claude: LimitReading[], now: number): WindowStatus | undefined;
 /**
- * A silent meter in one line. In the per-window rows (UTC): "No weekly
- * reading after Nov 27 07:38 UTC (73%); the 5-hour meter rose 148 points
- * after it: about 96% (±1) by the reset, from the 5-hour exchange; an
- * estimate." Under the current window (local clock), the estimate is for now.
+ * A silent meter in one line. In the per-window rows: "No weekly reading
+ * after Nov 27 13:08 (73%); the 5-hour meter rose 148 points after it: about
+ * 96% (±1) by the reset, from the 5-hour exchange; an estimate." Under the
+ * current window (`local`), the estimate is for now. Local time, as the rest
+ * of the report; `utc` for `limits --report`, a block pasted for others.
  */
-export declare function silentLine(m: SilentMeter, now: number, local?: boolean): string;
+export declare function silentLine(m: SilentMeter, now: number, local?: boolean, utc?: boolean): string;
 export interface LimitsReport {
     days: number;
     now: number;
@@ -757,6 +758,8 @@ export declare function limitSavingsLines(fit: LimitFit | undefined, items: Arra
  * Code), or the autopilot proxy (from the API's rate-limit headers).
  */
 export declare const HOW_TO_RECORD = "To record them: `context-doctor install` (the plugin's mod writes them after each turn, Claude Code 2.1.286+; `install --statusline` on older ones), or `context-doctor autopilot on` (its proxy reads them from the API's replies).";
+/** The local zone's short name, "GMT+5:30" or "UTC": said once, at the top of the report. */
+export declare function zoneName(at?: number): string;
 /**
  * The exchange in one line: what a full 5-hour window costs of the weekly
  * limit, its error, how many fit in a week, and whether it moved (from what

@@ -18,7 +18,8 @@
  * session-cost ledger.
  */
 
-import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, statSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { statePath } from "./ledger.js";
 import { APP_TOOL_SERVERS } from "./mod/logic.js";
@@ -200,23 +201,91 @@ export function movedSessions(lines: ToolsLine[]): { sessions: number; since?: n
   return { sessions: moved.length, ...(moved.length ? { since: moved[0].ts } : {}), servers };
 }
 
+/** Sent-whole servers named in doctor's line; past this many, the biggest are named and the rest counted. */
+const NAMED_WHOLE = 6;
+
+/** A connector's id as Claude Code names its server: a UUID (the Desktop app's claude.ai connectors). */
+const CONNECTOR_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
 /**
- * `doctor`'s line: the servers the newest Desktop session handed the mod,
- * their type, and what desktop-tools-defer would do with them. A fact, not a
- * fault. Undefined when the mod recorded no Desktop session.
+ * `doctor`'s line: how many servers the newest Desktop session handed the
+ * mod, how many of them Claude Code already keeps behind tool search, and
+ * the few sent whole, by name (the only ones worth a look), with what
+ * desktop-tools-defer would do with them. It listed every server with its
+ * type and placement: on the author's machine 26 of them in ~1,800
+ * characters, seven as bare connector ids. `names`: a connector's id to the
+ * name the person gave it (appConnectorNames); an id with none reads as
+ * "connector <first 8>". A fact, not a fault. Undefined when the mod
+ * recorded no Desktop session.
  */
-export function appToolsCheckText(lines: ToolsLine[]): string | undefined {
+export function appToolsCheckText(lines: ToolsLine[], names: ReadonlyMap<string, string> = new Map()): string | undefined {
   const d = newestDesktop(lines);
   if (!d) return undefined;
-  const parts = d.servers.map((s) => `${seenText(s)}${s.movedByUs ? ", moved behind tool search by context-doctor" : s.deferredByHost ? ", behind tool search already" : ", sent whole"}`);
-  const whole = d.servers.filter((s) => !s.deferredByHost && !s.movedByUs && APP_TOOL_SERVERS.includes(s.server)).map((s) => s.server);
+  const name = (server: string) => names.get(server) ?? (CONNECTOR_ID.test(server) ? `connector ${server.slice(0, 8)}` : server);
+  const tools = d.servers.reduce((n, s) => n + s.tools, 0);
+  const deferred = d.servers.filter((s) => s.deferredByHost && !s.movedByUs).length;
+  const movedHere = d.servers.filter((s) => s.movedByUs).length;
+  const sent = d.servers.filter((s) => !s.deferredByHost && !s.movedByUs).sort((a, b) => b.tools - a.tools || a.server.localeCompare(b.server));
+  const shown = sent.slice(0, NAMED_WHOLE).map((s, i) => `${name(s.server)} (${s.tools}${i === 0 ? ` tool${s.tools === 1 ? "" : "s"}` : ""})`);
+  if (sent.length > NAMED_WHOLE) shown.push(`${sent.length - NAMED_WHOLE} more`);
+  const counts = [
+    deferred ? `${deferred} behind tool search already` : "",
+    movedHere ? `${movedHere} moved behind tool search by context-doctor` : "",
+    sent.length ? `${sent.length} sent whole: ${shown.join(", ")}` : "",
+  ].filter(Boolean).join(", ");
+  const whole = sent.filter((s) => APP_TOOL_SERVERS.includes(s.server)).map((s) => s.server);
   const moved = movedSessions(lines);
   const tail = moved.sessions
-    ? `; moved behind tool search in ${moved.sessions} session${moved.sessions === 1 ? "" : "s"} since ${day(moved.since!)}`
+    ? `. Moved behind tool search in ${moved.sessions} session${moved.sessions === 1 ? "" : "s"} since ${day(moved.since!)}`
     : whole.length
-      ? `; context-doctor fix --apply desktop-tools-defer would move ${list(whole)} (it reaches them)`
+      ? `. context-doctor fix --apply desktop-tools-defer would move ${list(whole)} (it reaches them)`
       : "";
-  return `your Desktop session of ${day(d.ts)} handed context-doctor's mod ${parts.join("; ")}${tail}`;
+  return `your Desktop session of ${day(d.ts)} handed context-doctor's mod ${d.servers.length} MCP server${d.servers.length === 1 ? "" : "s"} (${tools} tool${tools === 1 ? "" : "s"}): ${counts}${tail}`;
+}
+
+/**
+ * The names the person's claude.ai connectors carry, by the id Claude Code
+ * names their server with: from the Desktop app's own session records
+ * (`claude-code-sessions/<account>/<org>/local_*.json`, each with
+ * `remoteMcpServersConfig: [{ uuid, name, url, tools }]`), the newest few
+ * only. Read-only; empty where there is no Desktop app or nothing to read.
+ */
+export function appConnectorNames(home = homedir(), roots = appSessionRoots(home)): Map<string, string> {
+  const out = new Map<string, string>();
+  const files: Array<{ path: string; at: number }> = [];
+  for (const root of roots) {
+    try {
+      for (const account of readdirSync(root)) {
+        let orgs: string[];
+        try { orgs = readdirSync(join(root, account)); } catch { continue; }
+        for (const org of orgs) {
+          let names: string[];
+          try { names = readdirSync(join(root, account, org)); } catch { continue; }
+          for (const f of names) {
+            if (!/^local_.*\.json$/.test(f)) continue;
+            const path = join(root, account, org, f);
+            try { files.push({ path, at: statSync(path).mtimeMs }); } catch { /* gone */ }
+          }
+        }
+      }
+    } catch { /* no such folder */ }
+  }
+  for (const f of files.sort((a, b) => b.at - a.at).slice(0, 3)) {
+    let j: any;
+    try { j = JSON.parse(readFileSync(f.path, "utf8")); } catch { continue; }
+    for (const c of Array.isArray(j?.remoteMcpServersConfig) ? j.remoteMcpServersConfig : []) {
+      if (c && typeof c.uuid === "string" && typeof c.name === "string" && c.name.trim() && !out.has(c.uuid)) out.set(c.uuid, c.name.trim().slice(0, 60));
+    }
+  }
+  return out;
+}
+
+/** Where the Desktop app keeps its Claude Code sessions' records: macOS, then Windows. */
+function appSessionRoots(home: string): string[] {
+  return [
+    join(home, "Library", "Application Support", "Claude", "claude-code-sessions"),
+    join(process.env.APPDATA ?? join(home, "AppData", "Roaming"), "Claude", "claude-code-sessions"),
+  ];
 }
 
 /** The ledger's lines of the last `days`, never throwing. */
