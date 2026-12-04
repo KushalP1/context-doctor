@@ -52,7 +52,7 @@ function claudeReadings(weeks, rises, opts = {}) {
 const split = (rs) => [rs.filter((r) => r.window === "five_hour"), rs.filter((r) => r.window === "seven_day")];
 /** A deterministic spread of window sizes: 20 to 79 points. */
 const lcg = (seed) => () => ((seed = (seed * 1103515245 + 12345) % 2 ** 31) / 2 ** 31);
-test("a constant ratio reports no move: the figure, its error and 'unchanged since' the first window", () => {
+test("a constant ratio reports no move: the figure, its error, when it was last measured and no move from the first window", () => {
     const rs = claudeReadings([1 / 6, 1 / 6, 1 / 6], () => 60);
     const e = exchangeOf(...split(rs), { app: "claude", label: "Claude", now: W0 + 3 * WEEK });
     assert.equal(e.moves.length, 0);
@@ -61,7 +61,7 @@ test("a constant ratio reports no move: the figure, its error and 'unchanged sin
     assert.ok(Math.abs(e.pct - 100 / 6) < 0.8, String(e.pct));
     assert.ok(e.err > 0 && e.err < 1, String(e.err));
     assert.equal(e.why, undefined);
-    assert.equal(exchangeLine(e), `A full 5-hour window is ${(Math.round(e.pct * 10) / 10).toFixed(1)}% of your weekly limit (±${(Math.round(e.err * 10) / 10).toFixed(1)}), about 6 a week; unchanged since Nov 7.`);
+    assert.equal(exchangeLine(e), `A full 5-hour window is ${(Math.round(e.pct * 10) / 10).toFixed(1)}% of your weekly limit (±${(Math.round(e.err * 10) / 10).toFixed(1)}), about 6 a week; last measured Nov 26 (no move from Nov 7 to then).`);
 });
 test("a planted move from 10% to 12% is flagged at its weekly reset, from what to what, and the mix ruled out", () => {
     const rs = claudeReadings([0.1, 0.1, 0.12, 0.12], () => 50, { perWeek: 7 });
@@ -89,7 +89,7 @@ test("whole-percent noise alone flags nothing: uneven windows, one true ratio, r
         const e = exchangeOf(...split(rs), { app: "claude", label: "Claude", now: W0 + 6 * WEEK });
         assert.equal(e.moves.length, 0, `seed ${seed}: ${JSON.stringify(e.moves)}`);
         assert.ok(Math.abs(e.pct - 13.7) < 3 * e.err + 0.6, `seed ${seed}: ${e.pct} ±${e.err}`);
-        assert.match(exchangeLine(e), /unchanged since Nov 7\.$/);
+        assert.match(exchangeLine(e), /; last measured Dec 18 \(no move from Nov 7 to then\)\.$/);
     }
 });
 test("thin data is said to be thin, with no figure; one weekly window says there is nothing to compare yet", () => {
@@ -104,7 +104,7 @@ test("thin data is said to be thin, with no figure; one weekly window says there
     assert.ok(!/\d%|±/.test(exchangeLine(still)), exchangeLine(still));
     // One weekly window with enough data: the figure, and no claim that it held.
     const one = exchangeOf(...split(claudeReadings([1 / 6], () => 60)), { app: "claude", label: "Claude", now: W0 + 6 * DAY });
-    assert.match(exchangeLine(one), /about 6 a week \(since Nov 7; one weekly window so far, nothing to compare yet\)\.$/);
+    assert.match(exchangeLine(one), /about 6 a week \(measured Nov 7 to Nov 12; one weekly window so far, nothing to compare yet\)\.$/);
 });
 test("a plan with no 5-hour window (Ultra) prints no exchange line; limits and --report print it otherwise", () => {
     const dir = mkdtempSync(join(tmpdir(), "cd-exchange-"));
@@ -122,7 +122,7 @@ test("a plan with no 5-hour window (Ultra) prints no exchange line; limits and -
     writeFileSync(both, rs.map(line).join("\n") + "\n");
     const b = limitsReport(30, { now, logPath: both, codexRoot: join(dir, "none"), claudePaths: [] });
     assert.equal(b.exchange.length, 1);
-    assert.match(renderLimits(b), /\nA full 5-hour window is 1\d\.\d% of your weekly limit \(±\d+\.\d\), about 6 a week; unchanged since /);
+    assert.match(renderLimits(b), /\nA full 5-hour window is 1\d\.\d% of your weekly limit \(±\d+\.\d\), about 6 a week; last measured [A-Z][a-z]{2} \d{1,2} \(no move from /);
     assert.match(renderLimitsReport(b), /\nA full 5-hour window is 1\d\.\d% of your weekly limit/);
 });
 test("Codex: the 300- and 10080-minute windows of one plan pair the same way", () => {
@@ -171,7 +171,7 @@ test("limits --json carries `exchange`: the figure, its error, the weekly window
     const json = JSON.parse(out.stdout);
     assert.equal(json.exchange.length, 1);
     const e = json.exchange[0];
-    assert.deepEqual(Object.keys(e).sort(), ["app", "compared", "err", "fivePct", "label", "long", "moves", "pct", "short", "since", "weekPct", "weeks", "windows"]);
+    assert.deepEqual(Object.keys(e).sort(), ["app", "compared", "err", "fivePct", "label", "lastMeasured", "long", "moves", "pct", "short", "since", "weekPct", "weeks", "windows"]);
     assert.equal(e.app, "claude");
     assert.equal(e.short, "five_hour");
     assert.equal(e.long, "seven_day");

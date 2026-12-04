@@ -36,6 +36,9 @@ import { claudeJsonPath, readExtraUsage, type ExtraUsage } from "./claudedir.js"
 import { claudeFileUsage, claudeUsage, claudeUsageFiles, claudeWeeklyStatus, cleanReadings, CLAUDE_WINDOWS, HOST_ROWS, limitsLogPath, modelLabel, paceName, readClaudeReadings, readOverageReadings, USAGE_ROWS, windowStatus, type LimitReading, type OverageReading, type UsagePoint, type WindowStatus } from "./limits.js";
 import { prescan, rowsOf } from "./scan.js";
 import { effectiveEnv, effectiveTtl, settingsSources } from "./effective.js";
+// The forecasts' own small ledger (L3), beside the limits log.
+import { appendFileSync, existsSync, statSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -715,9 +718,17 @@ export interface CreditsNow {
   pace?: "recent" | "average";
   /** The dollars at that pace. */
   usd?: number;
+  /**
+   * The last 24 hours ran under half the window's average: a lull, not used
+   * as the low end (K3's Dec 2 range read one and ran 30-55% low). The
+   * range is then the window's average alone (L3).
+   */
+  lull?: boolean;
 }
 
 const WINDOW_MS: Record<CreditsNow["window"], number> = { seven_day: 7 * DAY, five_hour: 5 * HOUR };
+/** A last-24-hours pace under this share of the window's average is a lull, not an end of the range (L3). */
+const LULL_SHARE = 0.5;
 
 /** The window that is used up now, if one is: the weekly first (it holds longer), else the 5-hour one. */
 export function spentWindow(statuses: Array<WindowStatus | undefined>, now: number): WindowStatus | undefined {
@@ -742,11 +753,14 @@ export function creditsNow(status: WindowStatus | undefined, extra: ExtraUsage |
   const averageUsdPerHour = sinceStart >= 10 / 60 ? sum(start) / sinceStart : 0;
   if (!(recentUsdPerHour > 0) && !(averageUsdPerHour > 0)) return undefined;
   const hours = (status.resetsAt - now) / HOUR;
-  const [lo, hi] = [recentUsdPerHour, averageUsdPerHour].sort((a, b) => a - b);
+  // A last 24 hours under half the window's average is a lull: the next pace up (the average) is the low end too.
+  const lull = averageUsdPerHour > 0 && recentUsdPerHour < averageUsdPerHour * LULL_SHARE;
+  const [lo, hi] = lull ? [averageUsdPerHour, averageUsdPerHour] : [recentUsdPerHour, averageUsdPerHour].sort((a, b) => a - b);
   const out: CreditsNow = { window, resetsAt: status.resetsAt, hours, recentUsdPerHour, averageUsdPerHour, usdLow: lo * hours, usdHigh: hi * hours };
+  if (lull) out.lull = true;
   if (status.paceCheck) {
     out.pace = status.paceCheck.pace;
-    out.usd = (out.pace === "average" ? averageUsdPerHour : recentUsdPerHour) * hours;
+    out.usd = (out.pace === "average" || lull ? averageUsdPerHour : recentUsdPerHour) * hours;
   }
   return out;
 }
@@ -818,7 +832,10 @@ export function creditsNowLine(c: CreditsNow, opts: { capHint?: boolean } = {}):
   // The checked pace first; else low to high.
   const order: Array<"recent" | "average"> = c.pace ? [c.pace, c.pace === "average" ? "recent" : "average"] : c.recentUsdPerHour <= c.averageUsdPerHour ? ["recent", "average"] : ["average", "recent"];
   const same = dollars(c.usdLow) === dollars(c.usdHigh);
-  const figure = same ? `about ${dollars(c.usdHigh)} more at ${paceText(c.pace ?? "recent")}` : `about ${dollars(c.usdLow)} to ${dollars(c.usdHigh)} more at your pace: ${order.map(at).join(", ")}`;
+  // A lull: the average alone, and why the last 24 hours are not an end of the range (L3).
+  const figure = c.lull
+    ? `about ${dollars(c.usdHigh)} more at ${c.pace === "average" ? paceText("average") : `this window's average ${rate(c.averageUsdPerHour)}`}; not at the last 24 hours' ${rate(c.recentUsdPerHour)}: a lull, under half the average`
+    : same ? `about ${dollars(c.usdHigh)} more at ${paceText(c.pace ?? "recent")}` : `about ${dollars(c.usdLow)} to ${dollars(c.usdHigh)} more at your pace: ${order.map(at).join(", ")}`;
   const cap = opts.capHint ? " To cap it: context-doctor budget <dollars>/day --block." : "";
   return `Extra usage is on, so the ${timeLeft(c.hours)} to the reset run on usage credits, ${figure}; at API list prices, an estimate.${cap}`;
 }
@@ -838,6 +855,147 @@ export function onCreditsNow(opts: { now?: number; logPath?: string; extraUsage?
   } catch {
     return undefined;
   }
+}
+
+// ---------------------------------------------------------------------------
+// The forecast, graded at the reset (L3)
+// ---------------------------------------------------------------------------
+
+/**
+ * K3's range ran 30-55% low on its first week and nothing said so. Each
+ * creditsNow forecast `limits` or `budget` prints is recorded (a small
+ * ledger beside the limits log, at most one per window period an hour);
+ * after that window resets, `limits` says what the first one of it said and
+ * what the dollars after it came to, at list prices.
+ */
+export interface ForecastRecord {
+  /** When it was made. */
+  at: number;
+  window: CreditsNow["window"];
+  /** The reset it was made for: with `window`, the window period it belongs to. */
+  resetsAt: number;
+  hours: number;
+  low: number;
+  high: number;
+  lull?: boolean;
+}
+
+/** Beside the limits log: ~/.claude/.context-doctor-forecasts.jsonl, or context-doctor's own state folder. */
+export function forecastsPath(): string {
+  return join(dirname(limitsLogPath()), ".context-doctor-forecasts.jsonl");
+}
+
+/** One record per window period this often at most: `limits` run every few minutes adds nothing. */
+const FORECAST_EVERY_MS = HOUR;
+/** Past this size the oldest records go; this many are kept. */
+const FORECASTS_ROTATE_AT = 64 * 1024;
+const FORECASTS_KEEP = 200;
+
+const finite = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+
+/** Every forecast recorded, oldest first; a line that does not parse is skipped. */
+export function readForecasts(path = forecastsPath()): ForecastRecord[] {
+  let text: string;
+  try {
+    text = readFileSync(path, "utf8");
+  } catch {
+    return [];
+  }
+  const out: ForecastRecord[] = [];
+  for (const line of text.split("\n")) {
+    if (!line.trim()) continue;
+    try {
+      const o = JSON.parse(line) as Record<string, unknown>;
+      if ((o.w !== "seven_day" && o.w !== "five_hour") || !finite(o.at) || !finite(o.reset) || !finite(o.hours) || !finite(o.low) || !finite(o.high)) continue;
+      out.push({ at: o.at, window: o.w, resetsAt: o.reset, hours: o.hours, low: o.low, high: o.high, ...(o.lull === true ? { lull: true } : {}) });
+    } catch {
+      /* a torn line */
+    }
+  }
+  return out.sort((a, b) => a.at - b.at);
+}
+
+/**
+ * Record a forecast: called by `limits` and `budget` when they print one.
+ * Nothing when one for the same window period was recorded in the last
+ * hour, or when the state folder is not there. Never throws; true when written.
+ */
+export function recordForecast(c: CreditsNow, now = Date.now(), path = forecastsPath()): boolean {
+  try {
+    if (!existsSync(dirname(path))) return false;
+    const recent = readForecasts(path).some((f) => f.window === c.window && Math.abs(f.resetsAt - c.resetsAt) <= SAME_RESET_MS && f.at <= now && now - f.at < FORECAST_EVERY_MS);
+    if (recent) return false;
+    if (existsSync(path) && statSync(path).size > FORECASTS_ROTATE_AT) {
+      const lines = readFileSync(path, "utf8").split("\n").filter((l) => l.trim());
+      writeFileSync(path, lines.slice(-FORECASTS_KEEP).join("\n") + "\n");
+    }
+    const r2 = (v: number) => Math.round(v * 100) / 100;
+    appendFileSync(path, JSON.stringify({ at: now, w: c.window, reset: c.resetsAt, hours: r2(c.hours), low: r2(c.usdLow), high: r2(c.usdHigh), ...(c.lull ? { lull: true } : {}) }) + "\n");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** A forecast and what the dollars from it to its reset came to (list prices, this machine's Claude Code, subagents included). */
+export interface ForecastGrade {
+  forecast: ForecastRecord;
+  usd: number;
+  requests: number;
+}
+
+/**
+ * The forecasts to grade at `now`: for each window, the newest period that
+ * has reset (graded until one window length after its reset), and its first
+ * forecast: the one made furthest ahead.
+ */
+export function forecastsDue(list: ForecastRecord[], now: number): ForecastRecord[] {
+  const out: ForecastRecord[] = [];
+  for (const w of ["seven_day", "five_hour"] as const) {
+    const closed = list.filter((f) => f.window === w && f.resetsAt <= now && now - f.resetsAt < WINDOW_MS[w] && f.at < f.resetsAt);
+    if (!closed.length) continue;
+    const newest = Math.max(...closed.map((f) => f.resetsAt));
+    out.push(closed.filter((f) => Math.abs(f.resetsAt - newest) <= SAME_RESET_MS).sort((a, b) => a.at - b.at)[0]);
+  }
+  return out;
+}
+
+/** Pure: the dollars from the forecast to its reset. */
+export function gradeForecast(f: ForecastRecord, usage: Array<Pick<UsagePoint, "ts" | "usd">>): ForecastGrade {
+  let usd = 0, requests = 0;
+  for (const p of usage) if (p.ts > f.at && p.ts <= f.resetsAt) { usd += p.usd; requests++; }
+  return { forecast: f, usd, requests };
+}
+
+/** The grades due now, from the recorded forecasts and the transcripts over their span. Never throws. */
+export function forecastGradesFor(opts: { now?: number; path?: string; claudePaths?: string[] } = {}): ForecastGrade[] {
+  try {
+    const now = opts.now ?? Date.now();
+    const due = forecastsDue(readForecasts(opts.path ?? forecastsPath()), now);
+    if (!due.length) return [];
+    const usage = claudeUsage(Math.min(...due.map((f) => f.at)), Math.max(...due.map((f) => f.resetsAt)), opts.claudePaths);
+    return due.map((f) => gradeForecast(f, usage));
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * One line: "Forecast on Dec 2: $519-$1,085 on usage credits for the 78
+ * hours to the weekly reset; it came to $1,510 (at list, an estimate),
+ * above the range (1.4x its top)."
+ */
+export function forecastGradeLine(g: ForecastGrade, now: number): string {
+  const f = g.forecast;
+  const weekly = f.window === "seven_day";
+  const when = weekly ? `on ${new Date(f.at).toLocaleDateString("en-US", { month: "short", day: "numeric" })}` : whenText(f.at, now);
+  const single = dollars(f.low) === dollars(f.high);
+  const range = single ? `about ${dollars(f.high)}` : `${dollars(f.low)}-${dollars(f.high)}`;
+  const r = f.high > 0 ? g.usd / f.high : Infinity;
+  const verdict = single
+    ? Math.abs(r - 1) <= 0.1 ? "close to it" : r > 1 ? `${Number.isFinite(r) ? `${r.toFixed(1)}x` : "above"} it` : "below it"
+    : g.usd > f.high ? `above the range${Number.isFinite(r) ? ` (${r.toFixed(1)}x its top)` : ""}` : g.usd < f.low ? "below the range" : "within the range";
+  return `Forecast ${when}: ${range} on usage credits for the ${timeLeft(f.hours)} to the ${weekly ? "weekly" : "5-hour"} reset; it came to ${dollars(g.usd)} (at list, an estimate), ${verdict}.`;
 }
 
 // ---------------------------------------------------------------------------

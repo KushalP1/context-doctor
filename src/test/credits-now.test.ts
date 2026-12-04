@@ -37,12 +37,12 @@ const status = (over: Partial<WindowStatus> = {}): WindowStatus => ({
 });
 /**
  * The last day: one $0.20 request an hour ($0.20 an hour). The 72 hours
- * before it: three an hour ($0.60 an hour). The window's 96 hours: $48.00,
- * $0.50 an hour.
+ * before it: two an hour ($0.40 an hour). The window's 96 hours: $33.60,
+ * $0.35 an hour (the last day is not under half of it: no lull).
  */
 const usage = (): Array<{ ts: number; usd: number }> => {
   const out: Array<{ ts: number; usd: number }> = [];
-  for (let i = 0; i < 96; i++) for (let k = 0; k < (i < 24 ? 1 : 3); k++) out.push({ ts: NOW - i * HOUR - (k + 1) * MIN, usd: 0.2 });
+  for (let i = 0; i < 96; i++) for (let k = 0; k < (i < 24 ? 1 : 2); k++) out.push({ ts: NOW - i * HOUR - (k + 1) * MIN, usd: 0.2 });
   return out;
 };
 
@@ -52,12 +52,12 @@ test("at 100% with extra usage on: the hours to the reset at both paces, by hand
   assert.equal(c.window, "seven_day");
   assert.equal(c.hours, 72);
   assert.equal(c.recentUsdPerHour.toFixed(4), "0.2000");
-  assert.equal(c.averageUsdPerHour.toFixed(4), "0.5000");
+  assert.equal(c.averageUsdPerHour.toFixed(4), "0.3500");
   // 72 hours at $0.20 and at $0.50 an hour.
   assert.equal(c.usdLow.toFixed(2), "14.40");
-  assert.equal(c.usdHigh.toFixed(2), "36.00");
+  assert.equal(c.usdHigh.toFixed(2), "25.20");
   assert.equal(c.pace, undefined, "no checked pace without closed weeks");
-  assert.equal(creditsNowLine(c, { capHint: true }), "Extra usage is on, so the 3 days to the reset run on usage credits, about $14.40 to $36.00 more at your pace: $14.40 at the last 24 hours' $4.80 a day, $36.00 at this window's average $12.00 a day; at API list prices, an estimate. To cap it: context-doctor budget <dollars>/day --block.");
+  assert.equal(creditsNowLine(c, { capHint: true }), "Extra usage is on, so the 3 days to the reset run on usage credits, about $14.40 to $25.20 more at your pace: $14.40 at the last 24 hours' $4.80 a day, $25.20 at this window's average $8.40 a day; at API list prices, an estimate. To cap it: context-doctor budget <dollars>/day --block.");
   assert.doesNotMatch(creditsNowLine(c), /To cap it/, "budget's own status leaves the hint out: a budget is set");
 });
 
@@ -65,11 +65,11 @@ test("the checked pace (J3) is named and priced; the 5-hour window in dollars an
   const check = { windows: 2, checks: 20, recentMiss: 30, averageMiss: 11, pace: "average" as const };
   const c = creditsNow(status({ paceCheck: check }), ON, usage(), NOW)!;
   assert.equal(c.pace, "average");
-  assert.equal(c.usd!.toFixed(2), "36.00");
-  assert.match(creditsNowLine(c), /about \$14\.40 to \$36\.00 more at your pace: \$36\.00 at this window's average \$12\.00 a day \(the pace that missed less on your past weeks\), \$14\.40 at the last 24 hours' \$4\.80 a day; at API list prices, an estimate\.$/);
+  assert.equal(c.usd!.toFixed(2), "25.20");
+  assert.match(creditsNowLine(c), /about \$14\.40 to \$25\.20 more at your pace: \$25\.20 at this window's average \$8\.40 a day \(the pace that missed less on your past weeks\), \$14\.40 at the last 24 hours' \$4\.80 a day; at API list prices, an estimate\.$/);
   const r = creditsNow(status({ paceCheck: { ...check, pace: "recent" } }), ON, usage(), NOW)!;
   assert.equal(r.usd!.toFixed(2), "14.40");
-  assert.match(creditsNowLine(r), /more at your pace: \$14\.40 at the last 24 hours' \$4\.80 a day \(the pace that missed less on your past weeks\), \$36\.00 at this window's average/);
+  assert.match(creditsNowLine(r), /more at your pace: \$14\.40 at the last 24 hours' \$4\.80 a day \(the pace that missed less on your past weeks\), \$25\.20 at this window's average/);
   // The 5-hour window, used up 2 hours into it: 3 hours left, its own average over the 2 hours ($0.20 then $0.60 an hour).
   const five = status({ window: "five_hour", label: "Claude 5-hour", resetsAt: NOW + 3 * HOUR });
   const f = creditsNow(five, ON, usage(), NOW)!;
@@ -139,21 +139,21 @@ test("a fixture ledger at 100% with extra usage on: limits and budget give the r
   try {
     const lim = run(env, ["limits"]);
     assert.equal(lim.status, 0, lim.err);
-    assert.match(lim.out, /Claude weekly: 100% used, read 5 min ago\n  Resets .*\n  At 100%: the meter stays there until the reset, so it shows no pace\.\n  Extra usage is on, so the 3 days to the reset run on usage credits, about \$14\.40 to \$36\.00 more at your pace: \$14\.40 at the last 24 hours' \$4\.80 a day, \$36\.00 at this window's average \$12\.00 a day; at API list prices, an estimate\. To cap it: context-doctor budget <dollars>\/day --block\.\n/);
+    assert.match(lim.out, /Claude weekly: 100% used, read 5 min ago\n  Resets .*\n  At 100%: the meter stays there until the reset, so it shows no pace\.\n  Extra usage is on, so the 3 days to the reset run on usage credits, about \$14\.40 to \$25\.20 more at your pace: \$14\.40 at the last 24 hours' \$4\.80 a day, \$25\.20 at this window's average \$8\.40 a day; at API list prices, an estimate\. To cap it: context-doctor budget <dollars>\/day --block\.\n/);
     assert.doesNotMatch(lim.out, /of the limit an hour lately/);
     const json = JSON.parse(run(env, ["limits", "--json"]).out);
     assert.equal(json.creditsNow.window, "seven_day");
     assert.equal(json.creditsNow.usdLow.toFixed(2), "14.40");
-    assert.equal(json.creditsNow.usdHigh.toFixed(2), "36.00");
+    assert.equal(json.creditsNow.usdHigh.toFixed(2), "25.20");
     // The library call agrees, on the same files.
     const lib = creditsNowFor({ now: NOW, logPath: log, claudePaths: [transcript], extraUsage: ON })!;
-    assert.equal(lib.usdHigh.toFixed(2), "36.00");
+    assert.equal(lib.usdHigh.toFixed(2), "25.20");
     assert.equal(onCreditsNow({ now: NOW, logPath: log, extraUsage: ON }), "seven_day");
     assert.equal(onCreditsNow({ now: NOW, logPath: log, extraUsage: { enabled: false } }), undefined);
 
     assert.equal(run(env, ["budget", "50/day"]).status, 0);
     const b = run(env, ["budget"]);
-    assert.match(b.out, /^Extra usage is on, so the 3 days to the reset run on usage credits, about \$14\.40 to \$36\.00 more at your pace: .*an estimate\.$/m);
+    assert.match(b.out, /^Extra usage is on, so the 3 days to the reset run on usage credits, about \$14\.40 to \$25\.20 more at your pace: .*an estimate\.$/m);
     assert.doesNotMatch(b.out, /To cap it/);
     assert.equal(JSON.parse(run(env, ["budget", "--json"]).out).creditsNow.usdLow.toFixed(2), "14.40");
     const hook = spawnSync(process.execPath, [...frozenClock(NOW), cli, "hook"], { env, input: JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: "s1", cwd: "/work/app", prompt: "go on" }), encoding: "utf8" });

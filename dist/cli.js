@@ -75,6 +75,8 @@ import { compactionQuality, renderCompactionQuality, QUALITY_ROWS } from "./comp
 import { isHandoffId, listHandoffs, readHandoff, renderHandoffList, stripControls } from "./handoff.js";
 import { claudeLimitFit, cleanReadings, FABLE_WINDOW, limitSavingsLines, limitsLogPath, limitsReport, readClaudeReadings, renderLimits, renderLimitsReport, windowStatus } from "./limits.js";
 import { cacheCredits, cacheStretchLine, creditsAheadLine, creditsAheadNow, creditsInputs, creditsLines, creditsNowFor, creditsNowLine, creditsReport, onCreditsNow } from "./credits.js";
+import { extraUsageOn, forecastGradeLine, forecastGradesFor, recordForecast } from "./credits.js";
+import { readExtraUsage } from "./claudedir.js";
 import { currentTranscript, findSession, recall, renderRecall } from "./recall.js";
 import { measureSubagentCosts, renderCostMedians, saveSubagentCosts } from "./fanout.js";
 import { applyPrune, canonical, installedSkills, planPrune, renderPrune, undoPrune } from "./prune.js";
@@ -1641,9 +1643,13 @@ async function main() {
         const ahead = creditsAheadNow({ now: report.now, status: report.windows.find((w) => w.app === "claude" && w.window === "seven_day") });
         // A window already used up with extra usage on: what the rest of it costs on usage credits (K3; the transcripts read only then).
         const onCredits = creditsNowFor({ now: report.now, statuses: report.windows.filter((w) => w.app === "claude") });
+        // Recorded, so it can be graded after the reset; and a past window's first forecast against what came (L3).
+        if (onCredits)
+            recordForecast(onCredits, report.now);
+        const graded = forecastGradesFor({ now: report.now });
         console.log(args.json
-            ? JSON.stringify({ ...report, ...(credits ? { credits } : {}), ...(cacheStretches.length ? { cacheCredits: cacheStretches } : {}), ...(ahead ? { creditsAhead: ahead } : {}), ...(onCredits ? { creditsNow: onCredits } : {}) }, null, 2)
-            : renderLimits(report, [...cacheStretches.map(cacheStretchLine), ...(credits ? creditsLines(credits, report.now) : [])], ahead ? creditsAheadLine(ahead, report.now) : undefined, onCredits ? { window: onCredits.window, line: creditsNowLine(onCredits, { capHint: true }) } : undefined));
+            ? JSON.stringify({ ...report, ...(credits ? { credits } : {}), ...(cacheStretches.length ? { cacheCredits: cacheStretches } : {}), ...(ahead ? { creditsAhead: ahead } : {}), ...(onCredits ? { creditsNow: onCredits } : {}), ...(graded.length ? { forecastGrades: graded } : {}) }, null, 2)
+            : renderLimits(report, [...cacheStretches.map(cacheStretchLine), ...(credits ? creditsLines(credits, report.now) : []), ...graded.map((g) => forecastGradeLine(g, report.now))], ahead ? creditsAheadLine(ahead, report.now) : undefined, onCredits ? { window: onCredits.window, line: creditsNowLine(onCredits, { capHint: true }) } : undefined, { extraUsage: extraUsageOn(readExtraUsage()) }));
         return;
     }
     if (args.command === "spend") {
@@ -1753,6 +1759,9 @@ async function main() {
         const ahead = s ? creditsAheadNow() : undefined;
         // With a budget set and a limit already used up with extra usage on: what the rest of it costs (K3).
         const onCredits = s ? creditsNowFor() : undefined;
+        // Recorded for `limits` to grade after the reset (L3).
+        if (onCredits)
+            recordForecast(onCredits);
         if (args.json)
             console.log(JSON.stringify(b && s ? { ...b, spent: s.usd, byTool: s.byTool, periodStart: s.start, periodEnd: s.end, unpriced: s.unpriced ?? null, credits: c ? { usd: c.usd, requests: c.requests, fromHeaders: c.fromHeaders, inferred: c.inferred } : null, creditsAhead: ahead ?? null, creditsNow: onCredits ?? null } : null, null, 2));
         else

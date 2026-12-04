@@ -335,6 +335,23 @@ export interface Segment {
     requests: number;
 }
 export declare const TOKEN_TYPES: readonly ["input", "cache read", "cache write", "output"];
+/** A meter at this reading is used up: it stays there until the reset, whatever is spent. */
+export declare const FULL_PCT = 100;
+/**
+ * The part of one window's period after its first 100% reading: the meter
+ * stays at 100% until the reset, so the requests in it measure nothing
+ * (with extra usage on they went on usage credits). Kept out of every
+ * stretch, and counted so the reports can say how much was left out.
+ */
+export interface PastFull {
+    /** The first reading at 100% or more, and the period's last reading. */
+    at: number;
+    to: number;
+    resetsAt?: number;
+    /** The requests between the two, and their list-price dollars. */
+    usd: number;
+    requests: number;
+}
 /**
  * Cut each period into stretches of at least `stretchMs` (half an hour on
  * Claude's 0.1% steps, three hours on Codex's whole percents) and sum the
@@ -342,12 +359,15 @@ export declare const TOKEN_TYPES: readonly ["input", "cache read", "cache write"
  * differ in how much was used, which is what the fit learns from, and a
  * quiet stretch says as much as a busy one. A rise with no local usage at
  * all is usage elsewhere: counted, kept out of the fit; a quiet stretch with
- * no rise is left out.
+ * no rise is left out. A period's stretches end at its first 100% reading
+ * (the rise to it is the last one measured): what came after it is counted
+ * in `pastFull`, in no stretch, so the dollars and the fit stop there (L2).
  */
 export declare function segmentsOf(readings: LimitReading[], usage: UsagePoint[], stretchMs?: number): {
     segments: Segment[];
     elsewhere: number;
     elsewherePct: number;
+    pastFull: PastFull[];
 };
 /**
  * Non-negative least squares through the origin, exactly, by trying every
@@ -380,6 +400,12 @@ export interface LimitFit {
     /** Requests and list-price dollars the segments hold. */
     requests: number;
     usd: number;
+    /** Periods that read 100%, and the requests and dollars after that reading, left out of the fit (segmentsOf pastFull). */
+    pastFull?: {
+        periods: number;
+        usd: number;
+        requests: number;
+    };
     /** % of the limit per 1M tokens of each type; undefined for a type with too little data. */
     perMillion?: Partial<Record<(typeof TOKEN_TYPES)[number], number>>;
     byType?: FitQuality;
@@ -454,6 +480,12 @@ export interface ResetWindow {
     versions: string[];
     /** Its readings stopped while the 5-hour window went on rising (silentMeters): `pctUsed` is where they stopped, not where the window ended. */
     silent?: SilentMeter;
+    /**
+     * It read 100%: when first, and the requests and list-price dollars after
+     * that, left out of the dollars per 1% and the split (the meter stays at
+     * 100% until the reset; with extra usage on they went on usage credits).
+     */
+    pastFull?: PastFull;
 }
 /** A move in what 1% costs. */
 export interface SlopeChange {
@@ -596,6 +628,8 @@ export interface Exchange extends ExchangeFigure {
     long: string;
     /** The first moment the figure counts from. */
     since: number;
+    /** The last moment it was measured: the end of its newest 5-hour sample (nothing is measured while either meter stands at 100%). */
+    lastMeasured?: number;
     /** Weekly windows with a figure of their own: two or more were compared. */
     compared: number;
     weeks: ExchangeWeek[];
@@ -769,6 +803,16 @@ export declare function exchangeLine(e: Exchange): string;
 /** "claude-fable-5-2" as "Fable 5.2"; any other id as it is. */
 export declare function modelLabel(key: string | undefined): string;
 /**
+ * A window that read 100%: what came after, left out of its figure (L2).
+ * "$1,291 after it read 100% (Dec 1 11:15) left out: that went on usage
+ * credits." (`credits`: extra usage is on; else the meter's reason.) Local
+ * time; `utc` for `limits --report`.
+ */
+export declare function pastFullLine(f: PastFull, opts?: {
+    utc?: boolean;
+    credits?: boolean;
+}): string;
+/**
  * The full `limits` report. `pastLimit`: lines on requests paid from usage
  * credits past a limit (credits.ts creditsLines), placed under the windows;
  * none when nothing went past one. `ahead`: the line on what running out
@@ -776,10 +820,14 @@ export declare function modelLabel(key: string | undefined): string;
  * creditsAheadLine), under the weekly window's run-out. `onCredits`: a
  * window used up with extra usage on, and what the rest of it would cost
  * on usage credits (credits.ts creditsNowLine), under that window.
+ * `opts.extraUsage`: extra usage is on, so the dollars after a window read
+ * 100% (left out of its figure) are said to have gone on usage credits.
  */
 export declare function renderLimits(r: LimitsReport, pastLimit?: string[], ahead?: string, onCredits?: {
     window: string;
     line: string;
+}, opts?: {
+    extraUsage?: boolean;
 }): string;
 /**
  * `limits --report`: a block to paste into a GitHub issue. Per weekly

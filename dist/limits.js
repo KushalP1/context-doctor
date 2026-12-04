@@ -942,6 +942,8 @@ export function windowStatus(readings, now = Date.now()) {
     return status;
 }
 export const TOKEN_TYPES = ["input", "cache read", "cache write", "output"];
+/** A meter at this reading is used up: it stays there until the reset, whatever is spent. */
+export const FULL_PCT = 100;
 /**
  * Cut each period into stretches of at least `stretchMs` (half an hour on
  * Claude's 0.1% steps, three hours on Codex's whole percents) and sum the
@@ -949,13 +951,16 @@ export const TOKEN_TYPES = ["input", "cache read", "cache write", "output"];
  * differ in how much was used, which is what the fit learns from, and a
  * quiet stretch says as much as a busy one. A rise with no local usage at
  * all is usage elsewhere: counted, kept out of the fit; a quiet stretch with
- * no rise is left out.
+ * no rise is left out. A period's stretches end at its first 100% reading
+ * (the rise to it is the last one measured): what came after it is counted
+ * in `pastFull`, in no stretch, so the dollars and the fit stop there (L2).
  */
 export function segmentsOf(readings, usage, stretchMs) {
     readings = cleanReadings(readings);
     const res = resolutionOf(readings);
     const cut = stretchMs ?? (res < 1 ? 30 * MIN : 3 * HOUR);
     const segments = [];
+    const pastFull = [];
     let elsewhere = 0, elsewherePct = 0;
     let u = 0;
     const usageIn = (from, to) => {
@@ -993,25 +998,61 @@ export function segmentsOf(readings, usage, stretchMs) {
         }
         start = end;
     };
+    // The current period's first 100% reading, once it has one: nothing after it is measured.
+    let full;
+    const endFull = (last) => {
+        if (!full)
+            return;
+        const got = usageIn(full.ts, Math.max(full.ts, last.ts));
+        pastFull.push({ at: full.ts, to: last.ts, ...(last.resetsAt !== undefined ? { resetsAt: last.resetsAt } : {}), usd: got.usd, requests: got.requests });
+        full = undefined;
+    };
     for (let i = 0; i < readings.length; i++) {
         const r = readings[i];
         if (!start) {
             start = r;
+            if (r.pct >= FULL_PCT)
+                full = r;
             continue;
         }
         const prev = readings[i - 1];
-        // A new period, or usage given back inside one (no stretch spans the fall).
-        if (!samePeriod(prev, r, res) || gaveBack(prev, r)) {
+        if (!samePeriod(prev, r, res)) {
+            // A new period: the old one's last stretch closes, or its time at 100% is counted.
+            if (full)
+                endFull(prev);
+            else
+                close(prev);
+            start = r;
+            if (r.pct >= FULL_PCT)
+                full = r;
+            continue;
+        }
+        // At 100% the meter stays there until the reset: the rest of the period measures nothing.
+        if (full)
+            continue;
+        // Usage given back inside a period: no stretch spans the fall.
+        if (gaveBack(prev, r)) {
             close(prev);
             start = r;
+            if (r.pct >= FULL_PCT)
+                full = r;
+            continue;
+        }
+        if (r.pct >= FULL_PCT) {
+            // The rise to 100% is the last one measured.
+            close(r);
+            full = r;
             continue;
         }
         if (r.ts - start.ts >= cut)
             close(r);
     }
-    if (start && readings.length && readings[readings.length - 1] !== start)
-        close(readings[readings.length - 1]);
-    return { segments, elsewhere, elsewherePct };
+    const last = readings[readings.length - 1];
+    if (full && last)
+        endFull(last);
+    else if (start && last && last !== start)
+        close(last);
+    return { segments, elsewhere, elsewherePct, pastFull };
 }
 /** Least squares through the origin on the chosen columns; undefined when singular. */
 function ols(rows, y, cols) {
@@ -1107,7 +1148,7 @@ export function fitWindow(readings, usage, stretchMs) {
         return undefined;
     const last = readings[readings.length - 1];
     const res = resolutionOf(readings);
-    const { segments, elsewhere, elsewherePct } = segmentsOf(readings, usage, stretchMs);
+    const { segments, elsewhere, elsewherePct, pastFull } = segmentsOf(readings, usage, stretchMs);
     const fit = {
         window: last.window,
         label: windowLabel(last.window, last.windowMs),
@@ -1121,6 +1162,8 @@ export function fitWindow(readings, usage, stretchMs) {
         usd: segments.reduce((s, g) => s + g.usd, 0),
         usable: false,
     };
+    if (pastFull.some((f) => f.requests > 0))
+        fit.pastFull = { periods: pastFull.length, usd: pastFull.reduce((a, f) => a + f.usd, 0), requests: pastFull.reduce((a, f) => a + f.requests, 0) };
     // Dollars per model inside the stretches: both lists are in time order, one pass.
     const byModel = new Map();
     let g = 0;
@@ -1383,7 +1426,7 @@ export function resetWindowsOf(readings, usage, opts = {}) {
         const first = period[0], last = period[period.length - 1];
         const windowMs = last.windowMs ?? 7 * DAY;
         const resetsAt = last.resetsAt ?? first.ts + windowMs;
-        const { segments, elsewherePct } = segmentsOf(period, usage, opts.stretchMs);
+        const { segments, elsewherePct, pastFull } = segmentsOf(period, usage, opts.stretchMs);
         const inSeg = usageBySegment(segments, usage);
         const usd = segments.reduce((a, s) => a + s.usd, 0);
         const tokens = inSeg.reduce((a, pts) => a + pts.reduce((b, p) => b + tokensOf(p), 0), 0);
@@ -1408,6 +1451,7 @@ export function resetWindowsOf(readings, usage, opts = {}) {
             byEntrypoint: [],
             byModel: [],
             versions: [],
+            ...(pastFull[0] ? { pastFull: pastFull[0] } : {}),
         };
         const fit = ratio(segments.map((s) => s.usd), segments.map((s) => s.dpct));
         if (segments.length < MIN_RESET_STRETCHES)
@@ -1722,6 +1766,8 @@ function exchangeSamples(short, long) {
         return e;
     };
     const out = [];
+    // Weekly periods already paired at 100%: a meter stuck there measures nothing more until its reset (L2).
+    const fullWeeks = new Set();
     for (const period of periodsOf(short)) {
         let run = [];
         let week;
@@ -1738,6 +1784,10 @@ function exchangeSamples(short, long) {
             const e = at(r.ts);
             if (!e)
                 continue;
+            if (fullWeeks.has(e.week)) {
+                flush();
+                continue;
+            }
             const prev = run[run.length - 1];
             // A new weekly period, or either meter giving usage back: a new run.
             if (e.week !== week || (prev && (e.r.pct <= prev.w - GIVE_BACK_PTS || r.pct <= prev.f - GIVE_BACK_PTS))) {
@@ -1745,6 +1795,14 @@ function exchangeSamples(short, long) {
                 week = e.week;
             }
             run.push({ ts: r.ts, f: r.pct, w: e.r.pct });
+            // Either meter at 100%: the rise to it is the last one measured; it stays there until its reset.
+            if (e.r.pct >= FULL_PCT)
+                fullWeeks.add(e.week);
+            if (r.pct >= FULL_PCT || e.r.pct >= FULL_PCT) {
+                flush();
+                if (r.pct >= FULL_PCT)
+                    break;
+            }
         }
         flush();
     }
@@ -1813,10 +1871,11 @@ export function exchangeOf(short, long, opts) {
     const lastMove = moves[moves.length - 1];
     const pooled = lastMove ? samples.filter((s) => s.from >= lastMove.at) : samples;
     const since = lastMove ? lastMove.at : samples[0]?.from ?? short[0].ts;
+    const lastMeasured = pooled.length ? Math.max(...pooled.map((s) => s.to)) : undefined;
     return {
         app: opts.app, label: opts.label, short: short[short.length - 1].window, long: long[long.length - 1].window,
         ...exchangeFigure(pooled, res),
-        since, compared: quoted.length, weeks, moves,
+        since, ...(lastMeasured !== undefined ? { lastMeasured } : {}), compared: quoted.length, weeks, moves,
     };
 }
 /** Codex's windows paired: per plan and limit id, the 5-hour one with the weekly one. */
@@ -2158,8 +2217,8 @@ export function zoneName(at = Date.now()) {
         return "local";
     }
 }
-/** "$25.10", "$4.02", "$130". */
-const dollars = (v) => (v >= 100 ? `$${Math.round(v)}` : `$${v.toFixed(2)}`);
+/** "$25.10", "$4.02", "$130", "$1,297" (as credits.ts writes it, on the same screen). */
+const dollars = (v) => (v >= 100 ? `$${Math.round(v).toLocaleString("en-US")}` : `$${v.toFixed(2)}`);
 /** "21.0M", "450k". */
 const tokenCount = (v) => (v >= 1e6 ? `${(v / 1e6).toFixed(1)}M` : v >= 1e3 ? `${Math.round(v / 1e3)}k` : String(Math.round(v)));
 const plusMinus = (relSe) => (relSe !== undefined && Number.isFinite(relSe) ? ` ±${Math.max(1, Math.round(relSe * 100))}%` : "");
@@ -2231,14 +2290,28 @@ export function exchangeLine(e) {
         const earlier = e.moves.length > 1 ? ` (the latest of ${e.moves.length} moves since ${monthDay(e.weeks[0].start)})` : "";
         return `${head}; it was ${tenth(m.pctBefore)}% (±${tenth(Math.max(0.1, m.errBefore))}) and moved ${when}${earlier}. Your model mix does not explain this: both limits count the same requests, so one of the two limits changed.`;
     }
+    // When it was last measured, not "unchanged since": nothing is measured while either meter stands at 100% (L2).
+    const last = e.lastMeasured !== undefined ? monthDay(e.lastMeasured) : undefined;
     if (e.compared >= 2)
-        return `${head}; unchanged since ${monthDay(e.since)}.`;
-    return `${head} (since ${monthDay(e.since)}; one weekly window so far, nothing to compare yet).`;
+        return `${head}; last measured ${last ?? monthDay(e.since)} (no move from ${monthDay(e.since)} to then).`;
+    return `${head} (${last && last !== monthDay(e.since) ? `measured ${monthDay(e.since)} to ${last}` : `since ${monthDay(e.since)}`}; one weekly window so far, nothing to compare yet).`;
 }
 /** "claude-fable-5-2" as "Fable 5.2"; any other id as it is. */
 export function modelLabel(key) {
     const m = /^claude-(opus|sonnet|haiku|fable|mythos)-(\d+)(?:-(\d{1,2}))?(?!\d)/i.exec(key ?? "");
     return m ? `${m[1][0].toUpperCase()}${m[1].slice(1)} ${m[2]}${m[3] ? `.${m[3]}` : ""}` : key ?? "another model";
+}
+/**
+ * A window that read 100%: what came after, left out of its figure (L2).
+ * "$1,291 after it read 100% (Dec 1 11:15) left out: that went on usage
+ * credits." (`credits`: extra usage is on; else the meter's reason.) Local
+ * time; `utc` for `limits --report`.
+ */
+export function pastFullLine(f, opts = {}) {
+    const at = opts.utc ? utcMinute(f.at) : localMinute(f.at, false);
+    if (!(f.requests > 0))
+        return `Read 100% from ${at}; nothing measured after it.`;
+    return `${dollars(f.usd)} after it read 100% (${at}) left out: ${opts.credits ? "that went on usage credits" : "the meter stays at 100% until the reset, so it measures nothing"}.`;
 }
 /** Each key's own dollars per 1%, where the fit told them apart: "sdk-cli $13.90 ±9%, cli $25.00 ±7% (sdk-cli drains 1.8x per dollar)". */
 function splitLine(list) {
@@ -2258,8 +2331,10 @@ function splitLine(list) {
  * creditsAheadLine), under the weekly window's run-out. `onCredits`: a
  * window used up with extra usage on, and what the rest of it would cost
  * on usage credits (credits.ts creditsNowLine), under that window.
+ * `opts.extraUsage`: extra usage is on, so the dollars after a window read
+ * 100% (left out of its figure) are said to have gone on usage credits.
  */
-export function renderLimits(r, pastLimit = [], ahead, onCredits) {
+export function renderLimits(r, pastLimit = [], ahead, onCredits, opts = {}) {
     // One clock throughout, this computer's, as every other command: said once, here.
     const out = [`USAGE LIMITS (times are local, ${zoneName(r.now)})`, "═".repeat(60)];
     if (!r.windows.length && !r.resets.length) {
@@ -2333,6 +2408,8 @@ export function renderLimits(r, pastLimit = [], ahead, onCredits) {
                 out.push(`${head}; ${dollars(w.usdPerPct)} per 1%${plusMinus(w.relSe)}, ${tokenCount(w.tokensPerPct ?? 0)} tokens per 1%`);
             else
                 out.push(`${head}; no figure: ${w.why}`);
+            if (w.pastFull)
+                out.push(`  ${pastFullLine(w.pastFull, { credits: opts.extraUsage })}`);
             if (w.silent)
                 out.push(`  ${silentLine(w.silent, r.now)}`);
             if (w.pctElsewhere > 0)
@@ -2366,6 +2443,8 @@ export function renderLimits(r, pastLimit = [], ahead, onCredits) {
         out.push(`${f.label}: ${f.segments} stretch${f.segments === 1 ? "" : "es"}, ${pts(f.totalPct)} points, ${f.requests.toLocaleString("en-US")} requests on this machine`);
         if (f.elsewhere)
             out.push(`  ${f.elsewhere} rise${f.elsewhere === 1 ? "" : "s"} (${pts(f.elsewherePct)} points) with no usage here: used elsewhere, left out.`);
+        if (f.pastFull)
+            out.push(`  ${dollars(f.pastFull.usd)} spent after ${f.pastFull.periods === 1 ? "the window" : `${f.pastFull.periods} windows`} read 100% left out: ${opts.extraUsage ? "that went on usage credits" : "the meter stays at 100% until the reset, so it measures nothing"}.`);
         if (f.perMillion && f.byType && (f.usable || f.segments >= MIN_SEGMENTS)) {
             const parts = TOKEN_TYPES.map((t) => (f.perMillion[t] !== undefined ? `${t} ${pts(f.perMillion[t])}%` : `${t} n/a`));
             out.push(`  By token type: ${parts.join(", ")}`);
@@ -2427,6 +2506,10 @@ export function renderLimitsReport(r) {
         const silent = r.resets.filter((w) => w.silent);
         if (silent.length)
             out.push("", ...silent.map((w) => `- ${utcDay(w.start)} to ${utcDay(w.resetsAt)}: ${silentLine(w.silent, r.now, false, true)}`));
+        // A window that read 100%: its figure stops there (L2).
+        const full = r.resets.filter((w) => w.pastFull);
+        if (full.length)
+            out.push("", ...full.map((w) => `- ${utcDay(w.start)} to ${utcDay(w.resetsAt)}: ${pastFullLine(w.pastFull, { utc: true })}`));
         const thin = r.resets.filter((w) => w.why);
         if (thin.length)
             out.push("", ...thin.map((w) => `- No figure for ${utcDay(w.start)} to ${utcDay(w.resetsAt)}: ${w.why}.`));

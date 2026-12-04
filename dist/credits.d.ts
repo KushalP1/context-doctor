@@ -308,6 +308,12 @@ export interface CreditsNow {
     pace?: "recent" | "average";
     /** The dollars at that pace. */
     usd?: number;
+    /**
+     * The last 24 hours ran under half the window's average: a lull, not used
+     * as the low end (K3's Dec 2 range read one and ran 30-55% low). The
+     * range is then the window's average alone (L3).
+     */
+    lull?: boolean;
 }
 /** The window that is used up now, if one is: the weekly first (it holds longer), else the 5-hour one. */
 export declare function spentWindow(statuses: Array<WindowStatus | undefined>, now: number): WindowStatus | undefined;
@@ -356,6 +362,60 @@ export declare function onCreditsNow(opts?: {
     extraUsage?: ExtraUsage | null;
     home?: string;
 }): CreditsNow["window"] | undefined;
+/**
+ * K3's range ran 30-55% low on its first week and nothing said so. Each
+ * creditsNow forecast `limits` or `budget` prints is recorded (a small
+ * ledger beside the limits log, at most one per window period an hour);
+ * after that window resets, `limits` says what the first one of it said and
+ * what the dollars after it came to, at list prices.
+ */
+export interface ForecastRecord {
+    /** When it was made. */
+    at: number;
+    window: CreditsNow["window"];
+    /** The reset it was made for: with `window`, the window period it belongs to. */
+    resetsAt: number;
+    hours: number;
+    low: number;
+    high: number;
+    lull?: boolean;
+}
+/** Beside the limits log: ~/.claude/.context-doctor-forecasts.jsonl, or context-doctor's own state folder. */
+export declare function forecastsPath(): string;
+/** Every forecast recorded, oldest first; a line that does not parse is skipped. */
+export declare function readForecasts(path?: string): ForecastRecord[];
+/**
+ * Record a forecast: called by `limits` and `budget` when they print one.
+ * Nothing when one for the same window period was recorded in the last
+ * hour, or when the state folder is not there. Never throws; true when written.
+ */
+export declare function recordForecast(c: CreditsNow, now?: number, path?: string): boolean;
+/** A forecast and what the dollars from it to its reset came to (list prices, this machine's Claude Code, subagents included). */
+export interface ForecastGrade {
+    forecast: ForecastRecord;
+    usd: number;
+    requests: number;
+}
+/**
+ * The forecasts to grade at `now`: for each window, the newest period that
+ * has reset (graded until one window length after its reset), and its first
+ * forecast: the one made furthest ahead.
+ */
+export declare function forecastsDue(list: ForecastRecord[], now: number): ForecastRecord[];
+/** Pure: the dollars from the forecast to its reset. */
+export declare function gradeForecast(f: ForecastRecord, usage: Array<Pick<UsagePoint, "ts" | "usd">>): ForecastGrade;
+/** The grades due now, from the recorded forecasts and the transcripts over their span. Never throws. */
+export declare function forecastGradesFor(opts?: {
+    now?: number;
+    path?: string;
+    claudePaths?: string[];
+}): ForecastGrade[];
+/**
+ * One line: "Forecast on Dec 2: $519-$1,085 on usage credits for the 78
+ * hours to the weekly reset; it came to $1,510 (at list, an estimate),
+ * above the range (1.4x its top)."
+ */
+export declare function forecastGradeLine(g: ForecastGrade, now: number): string;
 /** "at 14:05" within the day, else "on Tue, Nov 17 at 14:05": local time. */
 export declare function whenText(ms: number, now: number): string;
 /** The dollars, in the words every report uses: list prices, an estimate. */
