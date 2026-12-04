@@ -49,7 +49,7 @@ import { renderDiff } from "./diff.js";
 import { renderExperiment, runExperiment } from "./experiment.js";
 import { runStatusLine } from "./statusline.js";
 import { runMod } from "./modmeasure.js";
-import { recentToolLines } from "./apptools.js";
+import { recentToolLines, withTranscriptCounts } from "./apptools.js";
 import { renderSubagents, subagentDir, subagentFiles, subagentReport } from "./subagents.js";
 import { findPreset, PRESETS, RC_FILENAME } from "./config.js";
 import { runWatch } from "./watch.js";
@@ -530,7 +530,7 @@ async function measureFixInputs(days: number): Promise<{ inputs: FixInputs; prun
     : !underClaudeCode() && shellSet(DEFER_APP_TOOLS_ENV, sources, process.env)
       ? { value: process.env[DEFER_APP_TOOLS_ENV]!, where: "the environment" }
       : undefined;
-  const appToolsSeen = recentToolLines(days);
+  const appToolsSeen = withTranscriptCounts(recentToolLines(days));
   const pluginVersion = claudePluginEnabled() ? pluginStage().version : undefined;
   // Prompt suggestions: counted from Claude Code's own cost record against our price of the same sessions; a value set is yours.
   const promptSuggestions = measurePromptSuggestions(days);

@@ -60,13 +60,21 @@ export const IDLE_COMPACT_NOTICE = "Compacted while idle";
  * app, which this file counted as none until 2026-11-28.
  */
 export const IDLE_COMPACT_AWAY_NOTICE = "Compacted using a summary written while you were away";
+/**
+ * The third (ROADMAP L5, read from the 2.1.334 binary): the same swap of a
+ * summary written ahead, when Claude Code installs it because the prompt
+ * cache expired rather than after an idle stretch (its `installedOnCacheExpiry`
+ * is not "idle"). Claude Code's own compaction all the same: the return is
+ * not offered `/compact`.
+ */
+export const IDLE_COMPACT_EXPIRED_NOTICE = "Compacted because the prompt cache expired, using a summary written earlier";
 /** Claude Code's idle-compaction minimum when CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS is unset (2.1.299, unchanged in 2.1.332). */
 export const IDLE_COMPACT_MIN_TOKENS = 200_000;
 /** Its floor for CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS (2.1.332: `Math.max(1e5, ...)`). */
 export const IDLE_COMPACT_FLOOR_TOKENS = 100_000;
-/** The row Claude Code writes after an idle compaction's boundary (either kind). */
+/** The row Claude Code writes after an idle compaction's boundary (any of the three kinds). */
 export function isIdleCompactNotice(e) {
-    return e?.type === "system" && typeof e.content === "string" && (e.content.startsWith(IDLE_COMPACT_NOTICE) || e.content.startsWith(IDLE_COMPACT_AWAY_NOTICE));
+    return e?.type === "system" && typeof e.content === "string" && [IDLE_COMPACT_NOTICE, IDLE_COMPACT_AWAY_NOTICE, IDLE_COMPACT_EXPIRED_NOTICE].some((n) => e.content.startsWith(n));
 }
 /**
  * Claude Code 2.1.332 compacts an idle session near a usage limit too, up

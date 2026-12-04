@@ -715,6 +715,6 @@ export function noteDescribe(seen, e, moved) {
 /** The servers as `mod measure` takes them, sorted by name: what changes the ledger line. */
 export function seenServers(seen) {
     return [...seen.entries()]
-        .map(([server, s]) => ({ server, type: s.type, tools: s.tools.size, deferredByHost: s.tools.size > 0 && s.deferred === s.tools.size, movedByUs: s.moved > 0 }))
+        .map(([server, s]) => ({ server, type: s.type, tools: s.tools.size, deferred: s.deferred, moved: s.moved, deferredByHost: s.tools.size > 0 && s.deferred === s.tools.size, movedByUs: s.moved > 0 }))
         .sort((a, b) => (a.server < b.server ? -1 : a.server > b.server ? 1 : 0));
 }

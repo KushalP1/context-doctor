@@ -1148,7 +1148,7 @@ test("desktop-tools-defer end to end: fix prices it from the history, --apply wr
   assert.equal(f.state, "available");
   assert.equal(f.value, "Claude_Browser,ccd_session");
   assert.ok(f.savedUsd >= 1, `priced: ${f.savedUsd}`);
-  assert.match(f.basis, /ccd_session ~\d+k tokens, called in 1 of 3 starts/);
+  assert.match(f.basis, /ccd_session 1 tool \(~\d+k tokens\), called in 1 of 3 starts/);
   assert.match(f.overriddenBy.join("\n"), /plugin is not enabled/);
   assert.deepEqual(snapshot(home)["settings.json"], before, "measuring changed nothing");
 
@@ -1228,10 +1228,11 @@ test("tool.describe notes each server's type, tool count and placement; the next
   const measure = () => fire(s, "session.measure", { context: { tokens: 520_010, window: 1_000_000 }, rateLimits: [], changed: ["context"] }, () => ({ changed: ["context"] }));
   await measure();
   assert.deepEqual(ledgerLines(home).map((l) => [l.sid, l.surface, l.servers]), [["sess-1", "desktop", [
-    { server: "Claude_Browser", type: "sdk", tools: 2, deferredByHost: false, movedByUs: true },
-    { server: "ccd_session", type: "sdk", tools: 1, deferredByHost: false, movedByUs: false },
-    { server: "ccd_turn", type: "sdk", tools: 1, deferredByHost: false, movedByUs: false },
-    { server: "github", type: "http", tools: 1, deferredByHost: true, movedByUs: false },
+    // Tool by tool (L4): of each server's tools, the ones Claude Code kept behind tool search and the ones the mod moved.
+    { server: "Claude_Browser", type: "sdk", tools: 2, deferred: 0, moved: 2, deferredByHost: false, movedByUs: true },
+    { server: "ccd_session", type: "sdk", tools: 1, deferred: 0, moved: 0, deferredByHost: false, movedByUs: false },
+    { server: "ccd_turn", type: "sdk", tools: 1, deferred: 0, moved: 0, deferredByHost: false, movedByUs: false },
+    { server: "github", type: "http", tools: 1, deferred: 1, moved: 0, deferredByHost: true, movedByUs: false },
   ]]]);
   // The next turn, nothing new: nothing sent, nothing written.
   await measure();
@@ -1284,16 +1285,16 @@ test("the verdict: which of the lever's servers the newest Desktop session shows
   const v = appToolsVerdict(lines, ["Claude_Browser", "ccd_session", "visualize"])!;
   assert.deepEqual([v.at, v.reach.map((s) => s.server), v.hostDefers.map((s) => s.server), v.unseen], [T, ["Claude_Browser"], ["ccd_session"], ["visualize"]]);
   assert.deepEqual(verdictLines(v), [
-    "Seen in your Desktop session of 2026-11-10: Claude_Browser (sdk, 12 tools) arrives whole as in-process (sdk) servers, and Claude Code tells context-doctor's mod which server each tool is from, so this setting reaches it.",
+    "Seen in your Desktop session of 2026-11-10: Claude Code sends Claude_Browser's 12 tools whole (in-process sdk servers), and tells context-doctor's mod which server each tool is from, so this setting reaches it.",
     "Claude Code already keeps ccd_session behind tool search (your Desktop session of 2026-11-10): nothing to move there.",
     "Claude Code did not show context-doctor's mod visualize's tools in your Desktop session of 2026-11-10, so the setting would not reach it there.",
   ]);
   assert.equal(appToolsVerdict([lines[2]], ["Claude_Browser"]), undefined, "a terminal session says nothing about the app");
   // No surface given (an engine that names none): the app's own servers mark it.
   assert.equal(appToolsVerdict([line(T, [{ server: "terminal" }])], ["terminal"])!.reach.length, 1);
-  assert.equal(appToolsCheckText(lines), "your Desktop session of 2026-11-10 handed context-doctor's mod 3 MCP servers (21 tools): 1 behind tool search already, 2 sent whole: Claude_Browser (12 tools), ccd_turn (1). context-doctor fix --apply desktop-tools-defer would move Claude_Browser (it reaches them)");
+  assert.equal(appToolsCheckText(lines), "your Desktop session of 2026-11-10 handed context-doctor's mod 21 tools from 3 MCP servers: 8 behind tool search already, up to 13 sent whole: Claude_Browser up to 12 tools, ccd_turn up to 1. context-doctor fix --apply desktop-tools-defer would move up to 12 of them, from Claude_Browser (it reaches them)");
   const moved = [...lines, line(T + 2000, [{ server: "Claude_Browser", tools: 12, movedByUs: true }], "desktop")];
-  assert.match(appToolsCheckText(moved)!, /1 MCP server \(12 tools\): 1 moved behind tool search by context-doctor\. Moved behind tool search in 1 session since 2026-11-10$/);
+  assert.match(appToolsCheckText(moved)!, /12 tools from 1 MCP server: 12 moved behind tool search by context-doctor\. Moved behind tool search in 1 session since 2026-11-10$/);
   assert.deepEqual(movedSessions(moved), { sessions: 1, since: T + 2000, servers: ["Claude_Browser"] });
   assert.equal(appToolsCheckText([lines[2]]), undefined);
 });
@@ -1309,12 +1310,12 @@ test("desktop-tools-defer with a tools ledger: fix confirms the servers that arr
   };
   const today = new Date(now - 3600e3).toISOString().slice(0, 10);
   // Both arrive whole: confirmed, "not yet confirmed" gone.
-  write([{ server: "Claude_Browser", type: "sdk", tools: 12, deferredByHost: false, movedByUs: false }, { server: "ccd_session", type: "sdk", tools: 8, deferredByHost: false, movedByUs: false }, { server: "ccd_turn", type: "sdk", tools: 1, deferredByHost: false, movedByUs: false }]);
+  write([{ server: "Claude_Browser", type: "sdk", tools: 12, deferred: 0, moved: 0, deferredByHost: false, movedByUs: false }, { server: "ccd_session", type: "sdk", tools: 8, deferred: 0, moved: 0, deferredByHost: false, movedByUs: false }, { server: "ccd_turn", type: "sdk", tools: 1, deferred: 0, moved: 0, deferredByHost: false, movedByUs: false }]);
   let f = lever();
   assert.equal(f.state, "available");
   assert.equal(f.value, "Claude_Browser,ccd_session");
-  assert.deepEqual(f.detail, [`Seen in your Desktop session of ${today}: Claude_Browser (sdk, 12 tools) and ccd_session (sdk, 8 tools) arrive whole as in-process (sdk) servers, and Claude Code tells context-doctor's mod which server each tool is from, so this setting reaches them.`]);
-  assert.deepEqual(appToolsCheck(toolsLedger(home), now), { label: "Desktop app tools", status: "ok", detail: `your Desktop session of ${today} handed context-doctor's mod 3 MCP servers (21 tools): 3 sent whole: Claude_Browser (12 tools), ccd_session (8), ccd_turn (1). context-doctor fix --apply desktop-tools-defer would move Claude_Browser and ccd_session (it reaches them)` });
+  assert.deepEqual(f.detail, [`Seen in your Desktop session of ${today}: Claude Code sends 12 of Claude_Browser's 12 tools and 8 of ccd_session's 8 whole (in-process sdk servers), and tells context-doctor's mod which server each tool is from, so this setting reaches them.`]);
+  assert.deepEqual(appToolsCheck(toolsLedger(home), now), { label: "Desktop app tools", status: "ok", detail: `your Desktop session of ${today} handed context-doctor's mod 21 tools from 3 MCP servers: 21 sent whole: Claude_Browser 12 of 12 tools, ccd_session 8 of 8, ccd_turn 1 of 1. context-doctor fix --apply desktop-tools-defer would move 20 of them, from Claude_Browser and ccd_session (it reaches them)` });
   // One already deferred by Claude Code: offered for the other alone, at its own figure.
   const both = f.savedUsd;
   write([{ server: "Claude_Browser", type: "sdk", tools: 12, deferredByHost: false, movedByUs: false }, { server: "ccd_session", type: "sdk", tools: 8, deferredByHost: true, movedByUs: false }]);

@@ -58,7 +58,7 @@ import { claudeJsonPath, tilde } from "./claudedir.js";
 import { applyPrune, undoPrune, type ProjectPlan } from "./prune.js";
 import { applyMcpDefer, MCP_DEFER_SINCE, undoMcpDefer, type DeferEntry } from "./mcpdefer.js";
 import { DEFER_APP_TOOLS_ENV, deferredServers, KEEP_APP_SERVERS } from "./mod/logic.js";
-import { appToolsVerdict, movedSessions, TOOLS_LEDGER_SINCE, verdictLines, type ToolsLine } from "./apptools.js";
+import { appToolsVerdict, movedSessions, TOOLS_LEDGER_SINCE, verdictLines, wholeTools, type ToolsLine } from "./apptools.js";
 import { pluginPredates } from "./claudeplugin.js";
 import { fallbackStateDir, readLedger } from "./ledger.js";
 import { claudeDir } from "./claudedir.js";
@@ -649,8 +649,16 @@ export function planFixes(i: FixInputs): Fix[] {
     const candidates = dt.servers.filter((s) => !KEEP_APP_SERVERS.includes(s.name) && s.calledStarts * 2 < s.starts && s.unusedUsd > 0).sort((a, b) => b.unusedUsd - a.unusedUsd);
     // What the mod saw in the newest Desktop session: only the servers that arrive whole, with their server named, are offered.
     const verdict = i.appToolsSeen ? appToolsVerdict(i.appToolsSeen, candidates.map((s) => s.name)) : undefined;
-    const pick = verdict ? candidates.filter((s) => verdict.reach.some((r) => r.server === s.name)) : candidates;
-    const kept = dt.servers.filter((s) => !pick.includes(s)).map((s) => s.name);
+    // Tool by tool (L4): the starts priced each server's tools sent whole; where the newest Desktop session
+    // sends fewer of them whole than the starts did, its part is scaled down to those.
+    const pick = (verdict ? candidates.filter((s) => verdict.reach.some((r) => r.server === s.name)) : candidates).map((s) => {
+      const seen = verdict?.reach.find((r) => r.server === s.name);
+      const w = seen ? wholeTools(seen) : undefined;
+      if (!w?.known || w.whole >= s.tools || s.tools <= 0) return s;
+      const f = w.whole / s.tools;
+      return { ...s, tools: w.whole, tokens: Math.round(s.tokens * f), usd: s.usd * f, unusedUsd: s.unusedUsd * f, ...(s.calledUsd !== undefined ? { calledUsd: s.calledUsd * f } : {}) };
+    });
+    const kept = dt.servers.filter((s) => !pick.some((p) => p.name === s.name)).map((s) => s.name);
     const gross = pick.reduce((t, s) => t + s.unusedUsd, 0);
     // #111915: after a compaction, a tool loaded through tool search is deferred again, so the first call to each
     // moved server after a compaction loads it once more. Each such load is taken off the figure.
@@ -675,7 +683,7 @@ export function planFixes(i: FixInputs): Fix[] {
         id: "desktop-tools-defer",
         title: `Keep the Desktop app's own tools behind tool search (${pick.map((s) => s.name).join(", ")})`,
         savedUsd: usd,
-        basis: `the Desktop app sends these tools' definitions whole into every session and subagent start, and each step re-reads them: ${pick.map((s) => `${s.name} ~${s.tokens < 1000 ? s.tokens : k(s.tokens)} tokens, called in ${s.calledStarts} of ${s.starts} starts`).join("; ")}. The figure is what that cost in the ${i.desktopTools!.days} days' starts that never called them (${money(all)} counting the ones that did${exact ? "" : ", as overhead lists it"}; those would load a tool through tool search instead)${after}`,
+        basis: `the Desktop app sends these tools' definitions whole into every session and subagent start, and each step re-reads them: ${pick.map((s) => `${s.name} ${s.tools} tool${s.tools === 1 ? "" : "s"} (~${s.tokens < 1000 ? s.tokens : k(s.tokens)} tokens), called in ${s.calledStarts} of ${s.starts} starts`).join("; ")}. The figure is what that cost in the ${i.desktopTools!.days} days' starts that never called them (${money(all)} counting the ones that did${exact ? "" : ", as overhead lists it"}; those would load a tool through tool search instead)${after}`,
         ...(dt.compactions ? { reloadsAfterCompaction: { reloads, compactions: hit.length, ofCompactions: dt.compactions.total, usd: reloadUsd, ...(unpricedReloads ? { unpriced: unpricedReloads } : {}) } } : {}),
         quality: `Claude loads one of these tools through tool search the first time a conversation needs it, and again after each compaction (Claude Code issue #111915, reported on 2.1.321 to 2.1.331: a compaction puts loaded tools back behind tool search; those loads are taken off the figure): one more step each time. Kept in front: ${[...KEEP_APP_SERVERS, ...kept.filter((n) => !KEEP_APP_SERVERS.includes(n))].join(", ")} (called in most sessions). It takes effect in new sessions only, so no running conversation's cache is written again. Not measured here: applied only when named`,
         change: `${where}: env.${DEFER_APP_TOOLS_ENV} = "${value}", read by context-doctor's mod (its plugin, Claude Code ${DESKTOP_TOOLS_DEFER_SINCE}+)`,

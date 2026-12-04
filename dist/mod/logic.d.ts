@@ -530,11 +530,19 @@ export interface SeenServer {
     deferred: number;
     moved: number;
 }
-/** What `mod measure` keeps per server (apptools.ts reads the same shape). */
+/**
+ * What `mod measure` keeps per server (apptools.ts reads the same shape).
+ * `deferred` and `moved` count tools (ROADMAP L4): Claude Code keeps most of
+ * a server's tools behind tool search one by one and sends a few whole (on
+ * the author's Dec 4 Desktop session claude-artifacts 7 of 41), so the two
+ * flags alone, true only when every tool is, called that server "sent whole".
+ */
 export interface SeenServerLine {
     server: string;
     type: string;
     tools: number;
+    deferred: number;
+    moved: number;
     deferredByHost: boolean;
     movedByUs: boolean;
 }

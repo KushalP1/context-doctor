@@ -17,6 +17,7 @@
  * ~400 bytes: months of sessions). Off: CONTEXT_DOCTOR_NO_COST_LOG=1, as the
  * session-cost ledger.
  */
+import { type Extractor } from "./scan.js";
 /** One server as the mod saw it in a session. */
 export interface ToolServerSeen {
     server: string;
@@ -24,11 +25,29 @@ export interface ToolServerSeen {
     type: string;
     /** Its tools the engine described in that session. */
     tools: number;
+    /**
+     * Of them, the ones the engine already kept behind tool search, and the ones
+     * the mod moved there (ROADMAP L4: Claude Code defers tool by tool, and a
+     * server is often partly deferred). Absent on lines from plugins up to
+     * 0.55.0, which kept only the two flags below; `withTranscriptCounts` fills
+     * `deferred` in from the session's transcript where it can.
+     */
+    deferred?: number;
+    moved?: number;
     /** Every one of them came already behind tool search (the engine's own rule). */
     deferredByHost: boolean;
     /** The mod put them behind tool search (CONTEXT_DOCTOR_DEFER_MCP named the server). */
     movedByUs: boolean;
 }
+/**
+ * A server's tools sent whole in that session. `known` is false when the
+ * line has no counts (an older plugin, no transcript) and the server was not
+ * all behind tool search: then every tool is counted, an upper bound.
+ */
+export declare function wholeTools(s: ToolServerSeen): {
+    whole: number;
+    known: boolean;
+};
 /** One session's servers. */
 export interface ToolsLine {
     ts: number;
@@ -61,10 +80,10 @@ export declare function isDesktopLine(l: ToolsLine): boolean;
 export declare function newestDesktop(lines: ToolsLine[]): ToolsLine | undefined;
 /**
  * What the newest Desktop session says of the servers the lever would name:
- * those that arrive whole (the setting reaches them), those Claude Code
- * already keeps behind tool search (nothing to do), those the mod was never
- * shown (the setting would not reach them). Undefined with no Desktop session
- * on record: not yet known.
+ * those with tools sent whole (the setting reaches them), those Claude Code
+ * already keeps all behind tool search (nothing to do), those the mod was
+ * never shown (the setting would not reach them). Undefined with no Desktop
+ * session on record: not yet known.
  */
 export interface AppToolsVerdict {
     at: number;
@@ -82,14 +101,17 @@ export declare function movedSessions(lines: ToolsLine[]): {
     servers: string[];
 };
 /**
- * `doctor`'s line: how many servers the newest Desktop session handed the
- * mod, how many of them Claude Code already keeps behind tool search, and
- * the few sent whole, by name (the only ones worth a look), with what
- * desktop-tools-defer would do with them. It listed every server with its
- * type and placement: on the author's machine 26 of them in ~1,800
- * characters, seven as bare connector ids. `names`: a connector's id to the
- * name the person gave it (appConnectorNames); an id with none reads as
- * "connector <first 8>". A fact, not a fault. Undefined when the mod
+ * `doctor`'s line: how many tools the newest Desktop session handed the mod,
+ * how many of them Claude Code already keeps behind tool search, and the
+ * servers whose tools are sent whole, each as "7 of 41", most tools sent
+ * whole first, with what desktop-tools-defer would do with them. Claude Code
+ * defers tool by tool (ROADMAP L4): a server it keeps mostly behind tool
+ * search (claude-artifacts, 7 of 41 whole on the author's Dec 4 session) was
+ * named first as "41 tools sent whole". `names`: a connector's id to the name
+ * the person gave it (appConnectorNames); an id with none reads as
+ * "connector <first 8>". On a line without counts (a plugin up to 0.55.0,
+ * no transcript to fill them in) a server not all behind tool search is
+ * counted whole, "up to". A fact, not a fault. Undefined when the mod
  * recorded no Desktop session.
  */
 export declare function appToolsCheckText(lines: ToolsLine[], names?: ReadonlyMap<string, string>): string | undefined;
@@ -103,3 +125,23 @@ export declare function appToolsCheckText(lines: ToolsLine[], names?: ReadonlyMa
 export declare function appConnectorNames(home?: string, roots?: string[]): Map<string, string>;
 /** The ledger's lines of the last `days`, never throwing. */
 export declare function recentToolLines(days?: number, now?: number, path?: string): ToolsLine[];
+/**
+ * What a transcript says of its deferred tools (ROADMAP L4): Claude Code's
+ * `deferred_tools_delta` attachments name the tools it announces as behind
+ * tool search (`addedNames`), the ones gone (`removedNames`) and, on 2.1.334,
+ * the few of the added whose definitions it sends whole anyway
+ * (`surfacedNames`: claude-artifacts' 7 of 41 on the author's Dec 4 session).
+ * One record per attachment, names only.
+ */
+export declare const DEFERRED_ROWS: Extractor<Record<string, never>>;
+/** Per MCP server, the tools a transcript ends with behind tool search (surfaced ones not counted); undefined with no attachment to read. */
+export declare function transcriptDeferred(path: string): Map<string, number> | undefined;
+/**
+ * The newest Desktop line with each server's deferred tools counted, where a
+ * plugin up to 0.55.0 wrote only the flags: from that session's own
+ * transcript (`<projects>/<folder>/<sid>.jsonl`), read only. A server the mod
+ * saw all behind tool search stays so, one it saw not all so keeps at least
+ * one tool whole. Lines with counts, and sessions with no transcript here,
+ * are left as they are.
+ */
+export declare function withTranscriptCounts(lines: ToolsLine[], projects?: string): ToolsLine[];

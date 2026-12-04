@@ -854,8 +854,14 @@ export function mcpServerOf(tool: string): string | undefined {
 /** One server's tools as `tool.describe` showed them this session: each tool once, at its first description. */
 export interface SeenServer { type: string; tools: Set<string>; deferred: number; moved: number }
 
-/** What `mod measure` keeps per server (apptools.ts reads the same shape). */
-export interface SeenServerLine { server: string; type: string; tools: number; deferredByHost: boolean; movedByUs: boolean }
+/**
+ * What `mod measure` keeps per server (apptools.ts reads the same shape).
+ * `deferred` and `moved` count tools (ROADMAP L4): Claude Code keeps most of
+ * a server's tools behind tool search one by one and sends a few whole (on
+ * the author's Dec 4 Desktop session claude-artifacts 7 of 41), so the two
+ * flags alone, true only when every tool is, called that server "sent whole".
+ */
+export interface SeenServerLine { server: string; type: string; tools: number; deferred: number; moved: number; deferredByHost: boolean; movedByUs: boolean }
 
 /**
  * Note one description: its server, its transport, whether the engine
@@ -884,6 +890,6 @@ export function noteDescribe(seen: Map<string, SeenServer>, e: DescribeInput, mo
 /** The servers as `mod measure` takes them, sorted by name: what changes the ledger line. */
 export function seenServers(seen: Map<string, SeenServer>): SeenServerLine[] {
   return [...seen.entries()]
-    .map(([server, s]) => ({ server, type: s.type, tools: s.tools.size, deferredByHost: s.tools.size > 0 && s.deferred === s.tools.size, movedByUs: s.moved > 0 }))
+    .map(([server, s]) => ({ server, type: s.type, tools: s.tools.size, deferred: s.deferred, moved: s.moved, deferredByHost: s.tools.size > 0 && s.deferred === s.tools.size, movedByUs: s.moved > 0 }))
     .sort((a, b) => (a.server < b.server ? -1 : a.server > b.server ? 1 : 0));
 }

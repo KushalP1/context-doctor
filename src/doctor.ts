@@ -43,7 +43,7 @@ import { compareSessions, comparisonCheck } from "./ccost.js";
 import { hasKnownPrice, isUnbilledModel, priceChangedText } from "./pricing.js";
 import { managedSourcesLine, orgRatesLine } from "./orgrates.js";
 import { uncachedCheck } from "./cachemisses.js";
-import { appConnectorNames, appToolsCheckText, recentToolLines } from "./apptools.js";
+import { appConnectorNames, appToolsCheckText, recentToolLines, withTranscriptCounts } from "./apptools.js";
 import { PROXY_VERSION } from "./proxy.js";
 
 function claudeDesktopConfigPath(): string {
@@ -498,7 +498,8 @@ export function extraUsageCheck(home?: string): Check | undefined {
  * fact, not a fault: only when one is on file.
  */
 export function appToolsCheck(path?: string, now = Date.now(), home?: string): Check | undefined {
-  const lines = recentToolLines(30, now, path);
+  // A plugin up to 0.55.0 kept no per-tool counts: the newest session's own transcript gives them (L4).
+  const lines = withTranscriptCounts(recentToolLines(30, now, path), join(claudeDir(home), "projects"));
   // The connectors' own names, read only when a server is named by a bare connector id.
   const ids = lines.some((l) => l.servers.some((s) => /^[0-9a-f]{8}-[0-9a-f]{4}-/.test(s.server)));
   const text = appToolsCheckText(lines, ids ? appConnectorNames(home) : undefined);

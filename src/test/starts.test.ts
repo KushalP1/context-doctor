@@ -228,7 +228,7 @@ test("desktop-tools-defer: offered by name only, priced in plain words, ccd_turn
   assert.equal(f.state, "available");
   near(f.savedUsd!, 64, "terminal, called in most starts, is kept");
   assert.equal(f.value, "Claude_Browser,ccd_session,visualize");
-  assert.match(f.basis, /Claude_Browser ~5k tokens, called in 36 of 100 starts/);
+  assert.match(f.basis, /Claude_Browser 5 tools \(~5k tokens\), called in 36 of 100 starts/);
   assert.match(f.basis, /never called them \(\$83\.20 counting the ones that did/);
   assert.match(f.quality, /Kept in front: ccd_turn, terminal/);
   assert.match(f.quality, /new sessions only/);

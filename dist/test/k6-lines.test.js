@@ -126,17 +126,18 @@ const AUTHOR_SERVERS = [
     ["terminal", "sdk", 5, false], ["visualize", "sdk", 2, false],
 ];
 const authorLine = { ts: Date.parse("2026-12-02T03:33:19Z"), sid: "e1ac47f4", servers: AUTHOR_SERVERS.map(([server, type, tools, deferredByHost]) => ({ server, type, tools, deferredByHost, movedByUs: false })) };
-const GOLDEN_TOOLS = "your Desktop session of 2026-12-02 handed context-doctor's mod 26 MCP servers (236 tools): 21 behind tool search already, 5 sent whole: Claude_Browser (19 tools), Claude Docs (8), ccd_session (7), terminal (5), visualize (2). context-doctor fix --apply desktop-tools-defer would move Claude_Browser, ccd_session, terminal and visualize (it reaches them)";
+// A plugin up to 0.55.0 kept only the flags: a server not all behind tool search reads "up to" its tools (L4 counts them).
+const GOLDEN_TOOLS = "your Desktop session of 2026-12-02 handed context-doctor's mod 236 tools from 26 MCP servers: 195 behind tool search already, up to 41 sent whole: Claude_Browser up to 19 tools, Claude Docs up to 8, ccd_session up to 7, terminal up to 5, visualize up to 2. context-doctor fix --apply desktop-tools-defer would move up to 33 of them, from Claude_Browser, ccd_session, terminal and visualize (it reaches them)";
 test("(c) doctor: the Desktop tools line counts the servers and names the five sent whole, a connector by its own name", () => {
     const names = new Map([["1a59c906-04da-521d-bda7-7f71b9f9e01c", "Claude Docs"], ["9e5e28ca-9292-4519-96fc-66727af5374e", "Slack"]]);
     const text = appToolsCheckText([authorLine], names);
     assert.equal(text, GOLDEN_TOOLS);
-    assert.ok(text.length < 400, `${text.length} characters; it was ~1,800`);
+    assert.ok(text.length < 450, `${text.length} characters; it was ~1,800`);
     // A connector whose name is not on file reads by its id's first part, not the whole id.
-    assert.match(appToolsCheckText([authorLine]), /5 sent whole: Claude_Browser \(19 tools\), connector 1a59c906 \(8\), /);
+    assert.match(appToolsCheckText([authorLine]), /up to 41 sent whole: Claude_Browser up to 19 tools, connector 1a59c906 up to 8, /);
     // Past six sent whole, the biggest are named and the rest counted.
     const many = { ...authorLine, servers: authorLine.servers.map((s) => ({ ...s, deferredByHost: false })) };
-    assert.match(appToolsCheckText([many], names), /: 26 sent whole: [^.]*, 20 more\. /);
+    assert.match(appToolsCheckText([many], names), /: up to 236 sent whole: [^.]*, 20 more servers\. /);
 });
 test("(c) the connectors' names come from the Desktop app's own session records, newest first; doctor reads them only for an id", () => {
     const home = mkdtempSync(join(tmpdir(), "cd-k6-names-"));
