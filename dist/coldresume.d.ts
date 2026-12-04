@@ -114,10 +114,14 @@ export interface IdleSplit {
     claude: number;
     olderUsd: number;
     older: number;
+    /** The newest Claude Code these returns ran on, when it is IDLE_COMPACT_UNDER_LIMIT_SINCE or later (absent otherwise): the person already runs it, so no update is ahead. */
+    newest?: string;
 }
 export declare const emptyIdleSplit: () => IdleSplit;
-/** Add one cold return's net saving to the split. */
-export declare function addToSplit(s: IdleSplit, idle: "claude" | "older" | undefined, netUsd: number): void;
+/** Add one cold return's net saving to the split; `version`, the Claude Code it ran on, keeps the newest at 2.1.332+. */
+export declare function addToSplit(s: IdleSplit, idle: "claude" | "older" | undefined, netUsd: number, version?: string): void;
+/** The newer of two Claude Code versions, counting only IDLE_COMPACT_UNDER_LIMIT_SINCE or later (L1). */
+export declare function newerSince(a: string | undefined, b: string | undefined): string | undefined;
 /**
  * The cold returns' /compact saving in two parts, in words: what Claude
  * Code's own idle compaction does (2.1.332+), and what is yours to do. So
@@ -277,6 +281,8 @@ export interface ColdResumeEvent {
     netUsd: number;
     /** Whether Claude Code's own idle compaction would have taken it (idleCompactionCase). */
     idle?: "claude" | "older";
+    /** The Claude Code the session ran on before the pause. */
+    version?: string;
 }
 /**
  * Replay a transcript's billed usage and price what compacting at each cold

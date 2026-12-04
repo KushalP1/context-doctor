@@ -492,6 +492,53 @@ export function cacheStretchLine(s) {
     const n = `${s.requests.toLocaleString("en-US")} ${s.requests === 1 ? "request" : "requests"}`;
     return `${spanText(s.from, s.to)}: ${modelLabel(s.model)} ran past its limit (Claude Code cut its cache to 5 minutes, which it does only on usage credits): ${n}, about ${dollars(s.usd)} ${AT_LIST_PRICES}.`;
 }
+/** Pure: CreditHours from the ledger's inputs, for [since, inp.now]. Undefined when no moment in it was on credits. */
+export function creditHoursOf(inp, since) {
+    const overage = [...inp.overage].sort((a, b) => a.ts - b.ts);
+    const spent = inp.extraUsage?.enabled === false ? [] : spentSpans(inp.readings);
+    const at = (ts) => {
+        const h = headerAt(overage, ts);
+        if (h)
+            return h.inUse === true;
+        return spent.some((s) => ts > s.from && ts <= s.to);
+    };
+    // The stretches: the spent windows, and each in-use reading for as long as it stands.
+    const raw = [
+        ...spent.map((s) => ({ from: s.from, to: s.to })),
+        ...overage.filter((o) => o.inUse).map((o) => ({ from: o.ts - HEADER_LAG_MS, to: o.ts + HEADER_STALE_MS })),
+    ].map((s) => ({ from: Math.max(s.from, since), to: Math.min(s.to, inp.now) })).filter((s) => s.to > s.from).sort((a, b) => a.from - b.from);
+    const spans = [];
+    for (const s of raw) {
+        const last = spans[spans.length - 1];
+        if (last && s.from <= last.to)
+            last.to = Math.max(last.to, s.to);
+        else
+            spans.push({ ...s });
+    }
+    if (!spans.length)
+        return undefined;
+    return { spans, hours: spans.reduce((n, s) => n + (s.to - s.from), 0) / HOUR, at };
+}
+/** CreditHours from this machine's ledger for the `days` before now (or [since, now]). Never throws. */
+export function creditHours(since, opts = {}) {
+    try {
+        const now = opts.now ?? Date.now();
+        const inp = creditsInputs(since, { ...opts, now });
+        if (nothingPast(inp))
+            return undefined;
+        return creditHoursOf(inp, since);
+    }
+    catch {
+        return undefined;
+    }
+}
+/** "Dec 1 11:15 to Dec 5 00:30": the first and last moment on credits, local time. */
+export function creditHoursText(c) {
+    const day = (ms) => new Date(ms).toLocaleDateString("en-US", { month: "short", day: "numeric" });
+    const t = (ms) => { const d = new Date(ms); return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`; };
+    const from = c.spans[0].from, to = c.spans[c.spans.length - 1].to;
+    return day(from) === day(to) ? `${day(from)} ${t(from)} to ${t(to)}` : `${day(from)} ${t(from)} to ${day(to)} ${t(to)}`;
+}
 /** The look-back the dollars an hour are read over: the same day `limits`' recent pace is. */
 const AHEAD_LOOKBACK_MS = DAY;
 /** Extra usage on, and nothing in `~/.claude.json` saying credits are not paying now. */

@@ -155,8 +155,8 @@ export function idleCompactionCase(prev, limit, minTokens = idleCompactMinTokens
     return versionAtLeast(prev.version, IDLE_COMPACT_UNDER_LIMIT_SINCE) ? "claude" : "older";
 }
 export const emptyIdleSplit = () => ({ claudeUsd: 0, claude: 0, olderUsd: 0, older: 0 });
-/** Add one cold return's net saving to the split. */
-export function addToSplit(s, idle, netUsd) {
+/** Add one cold return's net saving to the split; `version`, the Claude Code it ran on, keeps the newest at 2.1.332+. */
+export function addToSplit(s, idle, netUsd, version) {
     if (idle === "claude") {
         s.claudeUsd += netUsd;
         s.claude++;
@@ -165,6 +165,15 @@ export function addToSplit(s, idle, netUsd) {
         s.olderUsd += netUsd;
         s.older++;
     }
+    const newest = newerSince(s.newest, version);
+    if (newest)
+        s.newest = newest;
+}
+/** The newer of two Claude Code versions, counting only IDLE_COMPACT_UNDER_LIMIT_SINCE or later (L1). */
+export function newerSince(a, b) {
+    const ok = (v) => (v && versionAtLeast(v, IDLE_COMPACT_UNDER_LIMIT_SINCE) ? v : undefined);
+    const x = ok(a), y = ok(b);
+    return x && y ? (versionAtLeast(x, y) ? x : y) : x ?? y;
 }
 const usd0 = (n) => (Math.abs(n) >= 100 ? `$${Math.round(n).toLocaleString("en-US")}` : `$${n.toFixed(2)}`);
 /**
@@ -182,10 +191,13 @@ export function idleSplitText(totalUsd, returns, s, minTokens = idleCompactMinTo
         out.push(`Claude Code's own idle compaction could have taken ${plural(s.claude)} of these (${usd0(Math.max(0, s.claudeUsd))}): Claude Code ${IDLE_COMPACT_UNDER_LIMIT_SINCE}+, with ${when}. It did not (context-doctor doctor says why when it never runs). Yours: ${usd0(Math.max(0, totalUsd - s.claudeUsd))} over ${plural(returns - s.claude)}.`);
     }
     if (s.older > 0 && s.olderUsd >= 0.005) {
-        out.push(`${plural(s.older)} (${usd0(Math.max(0, s.olderUsd))}) ran on Claude Code before ${IDLE_COMPACT_UNDER_LIMIT_SINCE}, with ${when}: from ${IDLE_COMPACT_UNDER_LIMIT_SINCE} Claude Code's own idle compaction can take those while you are away (not if the computer sleeps through it), so after an update yours may be as little as ${usd0(Math.max(0, totalUsd - s.claudeUsd - s.olderUsd))}.`);
+        // Already on 2.1.332+ (L1): no update is ahead, and on usage credits idle compaction does not run at all.
+        out.push(s.newest
+            ? `${plural(s.older)} (${usd0(Math.max(0, s.olderUsd))}) ran on Claude Code before ${IDLE_COMPACT_UNDER_LIMIT_SINCE}, with ${when}: you run ${s.newest} now, whose own idle compaction takes such returns while you are away, except on usage credits or with a 5-minute cache, where it does not run.`
+            : `${plural(s.older)} (${usd0(Math.max(0, s.olderUsd))}) ran on Claude Code before ${IDLE_COMPACT_UNDER_LIMIT_SINCE}, with ${when}: from ${IDLE_COMPACT_UNDER_LIMIT_SINCE} Claude Code's own idle compaction can take those while you are away (not if the computer sleeps through it), so after an update yours may be as little as ${usd0(Math.max(0, totalUsd - s.claudeUsd - s.olderUsd))}.`);
     }
     if (!s.claude && !s.older && returns > 0)
-        out.push(`All of it is yours: Claude Code's own idle compaction skips these (under ${k} tokens, a 5-minute cache, or a limit at ${IDLE_COMPACT_LIMIT_PCT}%+).`);
+        out.push(`All of it is yours: Claude Code's own idle compaction skips these (under ${k} tokens, a 5-minute cache, on usage credits, or a limit at ${IDLE_COMPACT_LIMIT_PCT}%+).`);
     return out;
 }
 /**
@@ -616,7 +628,7 @@ export function coldResumeEvents(path, idleMs, minTokens = COLD_MIN_TOKENS, runR
         // the next request writes the fresh context.
         const cost = b.total * price.cacheReadPerM + SUMMARY_OUTPUT_TOKENS * price.outputPerM + AFTER_COMPACT_TOKENS * writePerM(ratesAt(b.card, AFTER_COMPACT_TOKENS), mix);
         const idle = idleCompactionCase(a, limit);
-        events.push({ at: b.at, tokens: b.total, messagesAfter: n, netUsd: (saved - cost) / 1e6, ...(idle ? { idle } : {}) });
+        events.push({ at: b.at, tokens: b.total, messagesAfter: n, netUsd: (saved - cost) / 1e6, ...(idle ? { idle } : {}), ...(a.version ? { version: a.version } : {}) });
     }
     return events;
 }

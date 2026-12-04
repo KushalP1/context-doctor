@@ -14,7 +14,7 @@
 
 import { basename, dirname } from "node:path";
 import { AutoClearer, type AutoClearOptions } from "./autoclear.js";
-import { addToSplit, coldResumeEvents, emptyIdleSplit, idleSplitText, limitAt, type IdleSplit } from "./coldresume.js";
+import { addToSplit, coldResumeEvents, emptyIdleSplit, idleSplitText, limitAt, newerSince, type IdleSplit } from "./coldresume.js";
 import { readClaudeReadings } from "./limits.js";
 import { listSessions, replyCounter, isClaudeSession } from "./session.js";
 import { rowsOf, type Extractor } from "./scan.js";
@@ -341,7 +341,7 @@ function settleReplay(path: string, rows: ReplayRow[], since: number, runRows: S
   for (let i = 0; i < closed.length; i += 2) { baseUsd += usd(closed[i]); autoUsd += usd(closed[i + 1]); }
   const cold = coldResumeEvents(path, undefined, undefined, coldRows, limit).filter((c) => c.at >= since);
   const idle = emptyIdleSplit();
-  for (const c of cold) addToSplit(idle, c.idle, c.netUsd);
+  for (const c of cold) addToSplit(idle, c.idle, c.netUsd, c.version);
   const pct = baseUsd > 0 ? (baseUsd - autoUsd) / baseUsd : 0;
   const rawPct = baseRaw > 0 ? (baseRaw - autoRaw) / baseRaw : 0;
   const dir = basename(dirname(path));
@@ -361,7 +361,7 @@ function settleReplay(path: string, rows: ReplayRow[], since: number, runRows: S
     autopilotReachable: autopilotReaches(entrypoint),
     coldResumes: cold.length,
     coldResumeNetUsd: cold.reduce((n, c) => n + c.netUsd, 0),
-    ...(idle.claude || idle.older ? { coldResumeIdle: idle } : {}),
+    ...(idle.claude || idle.older || idle.newest ? { coldResumeIdle: idle } : {}),
   };
 }
 
@@ -408,7 +408,8 @@ export function estimateSavings(days = 30, options: AutoClearOptions = {}, paths
     coldResumeNetUsd: sum("coldResumeNetUsd"),
     coldResumeIdle: sessions.reduce((t, s) => {
       const x = s.coldResumeIdle;
-      return x ? { claudeUsd: t.claudeUsd + x.claudeUsd, claude: t.claude + x.claude, olderUsd: t.olderUsd + x.olderUsd, older: t.older + x.older } : t;
+      const newest = newerSince(t.newest, x?.newest);
+      return x ? { claudeUsd: t.claudeUsd + x.claudeUsd, claude: t.claude + x.claude, olderUsd: t.olderUsd + x.olderUsd, older: t.older + x.older, ...(newest ? { newest } : {}) } : t;
     }, emptyIdleSplit()),
   };
 }

@@ -48,7 +48,7 @@ import { forEachLine, listSessions, isClaudeSession } from "./session.js";
 import { rateCard, ratesAt } from "./pricing.js";
 import { priceBasis } from "./orgrates.js";
 import { contextWindowFor, realModel } from "./tokens.js";
-import { adviseTtl, CACHE_TTL_SINCE, estimateCacheTtl, subagentTranscripts } from "./cachettl.js";
+import { adviseTtl, CACHE_TTL_SINCE, creditsTtlSaving, estimateCacheTtl, subagentTranscripts } from "./cachettl.js";
 import { compareVersions, describeInstalls } from "./modelswitch.js";
 import { ABSENT, getPath, parseSettingsText, readSettings, removeFile, sameJson, setJsonPath, SettingsError, settingsLockPath, withLock, withSettingsLock, writeAtomic } from "./settingsedit.js";
 import { compactWindowOverrides, effectiveEnv, processEnvWhere, settingsSources, shellSet, ttlOverrides, underClaudeCode } from "./effective.js";
@@ -181,6 +181,18 @@ function tooOldLine(old, since, hosts, days) {
 }
 /** Below this a priced fix is not worth a setting. */
 const MIN_USD = 1;
+/**
+ * Under the cache-ttl lever (L1): its part from the hours on usage credits,
+ * and, when a limit is used up now with extra usage on, what that means
+ * until the reset. Read from the 2.1.334 binary: the setting comes before
+ * the usage-credits rule, so "1h" holds on credits too.
+ */
+function creditDetail(c, now) {
+    const out = [`${money(c.savedUsd)} of it in the hours on usage credits (${c.when}, ${c.requests.toLocaleString("en-US")} requests), net of the 1-hour write premium${c.keptWarm ? `: ${c.keptWarm} return${c.keptWarm === 1 ? "" : "s"} kept warm` : ""}. On credits Claude Code writes a 5-minute cache unless this setting says otherwise.`];
+    if (now)
+        out.push(`You are on usage credits now (your ${now === "seven_day" ? "weekly" : "5-hour"} limit is used up): until it resets, each pause over 5 minutes writes the whole context again unless this is set.`);
+    return out;
+}
 export const money = (n) => (n >= 100 ? `$${Math.round(n).toLocaleString("en-US")}` : `$${n.toFixed(2)}`);
 const pct = (x) => `${Math.round(x * 100)}%`;
 const k = (n) => `${Math.round(n / 1000)}k`;
@@ -241,6 +253,9 @@ export function planFixes(i) {
         const key = kind === "main" ? "promptCacheTtl" : "subagentPromptCacheTtl";
         const who = kind === "main" ? "main conversation" : "subagents";
         if (a && a.ttl !== set) {
+            // The hours on usage credits, said apart (L1): there Claude Code writes 5 minutes unless this setting says otherwise.
+            const ch = kind === "main" && a.ttl === "1h" ? creditsTtlSaving(r) : undefined;
+            const credit = ch && i.creditHours && ch.usd >= MIN_USD ? { savedUsd: Math.min(ch.usd, a.savedUsd), requests: ch.requests, keptWarm: ch.keptWarm, when: i.creditHours.when } : undefined;
             fixes.push({
                 id,
                 title: `Cache lifetime, ${who}: ${a.ttl === "1h" ? "1 hour" : "5 minutes"}`,
@@ -252,6 +267,7 @@ export function planFixes(i) {
                 change: `${where}: ${key} = "${a.ttl}" (Claude Code 2.1.243+)`,
                 state: "available",
                 value: a.ttl,
+                ...(credit ? { creditHours: credit, detail: creditDetail(credit, i.creditHours?.now) } : {}),
             });
         }
         else if (set) {

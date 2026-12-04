@@ -222,6 +222,35 @@ export declare function cacheCredits(since: number, opts?: CacheCreditsOptions):
  */
 export declare function cacheStretchLine(s: CacheStretch): string;
 /**
+ * When this machine's Claude Code was on usage credits, as the limits ledger
+ * says: a credits reading that says in use (or not) speaks for its moment;
+ * else a window at 100% with extra usage not off (creditsOf's rule). The
+ * 2.1.334 binary (`m1e`) picks the main conversation's cache lifetime as:
+ * FORCE_PROMPT_CACHING_5M, then CLAUDE_CODE_PROMPT_CACHE_TTL, then the
+ * `promptCacheTtl` setting, then ENABLE_PROMPT_CACHING_1H; with none of them
+ * set, 5 minutes while on usage credits (`isUsingOverage`, or an extra-usage
+ * status under a server flag) and 1 hour otherwise on a subscription. So in
+ * these hours the cache is 5 minutes unless a setting says otherwise, and
+ * `promptCacheTtl: "1h"` keeps it an hour there too.
+ */
+export interface CreditHours {
+    /** The stretches on credits, merged, oldest first, within [since, now]. */
+    spans: Array<{
+        from: number;
+        to: number;
+    }>;
+    /** Hours on credits in all. */
+    hours: number;
+    /** Whether a request at `ts` was on credits. */
+    at: (ts: number) => boolean;
+}
+/** Pure: CreditHours from the ledger's inputs, for [since, inp.now]. Undefined when no moment in it was on credits. */
+export declare function creditHoursOf(inp: CreditsInputs, since: number): CreditHours | undefined;
+/** CreditHours from this machine's ledger for the `days` before now (or [since, now]). Never throws. */
+export declare function creditHours(since: number, opts?: CreditsOptions): CreditHours | undefined;
+/** "Dec 1 11:15 to Dec 5 00:30": the first and last moment on credits, local time. */
+export declare function creditHoursText(c: CreditHours): string;
+/**
  * The weekly limit at the recent pace runs out before it resets, and extra
  * usage is on: Claude Code would keep working on usage credits from then
  * until the reset. About how much, at the last 24 hours' dollars an hour on

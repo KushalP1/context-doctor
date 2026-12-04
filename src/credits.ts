@@ -554,6 +554,75 @@ export function cacheStretchLine(s: CacheStretch): string {
 }
 
 // ---------------------------------------------------------------------------
+// The hours on usage credits, for the cache reports (L1)
+// ---------------------------------------------------------------------------
+
+/**
+ * When this machine's Claude Code was on usage credits, as the limits ledger
+ * says: a credits reading that says in use (or not) speaks for its moment;
+ * else a window at 100% with extra usage not off (creditsOf's rule). The
+ * 2.1.334 binary (`m1e`) picks the main conversation's cache lifetime as:
+ * FORCE_PROMPT_CACHING_5M, then CLAUDE_CODE_PROMPT_CACHE_TTL, then the
+ * `promptCacheTtl` setting, then ENABLE_PROMPT_CACHING_1H; with none of them
+ * set, 5 minutes while on usage credits (`isUsingOverage`, or an extra-usage
+ * status under a server flag) and 1 hour otherwise on a subscription. So in
+ * these hours the cache is 5 minutes unless a setting says otherwise, and
+ * `promptCacheTtl: "1h"` keeps it an hour there too.
+ */
+export interface CreditHours {
+  /** The stretches on credits, merged, oldest first, within [since, now]. */
+  spans: Array<{ from: number; to: number }>;
+  /** Hours on credits in all. */
+  hours: number;
+  /** Whether a request at `ts` was on credits. */
+  at: (ts: number) => boolean;
+}
+
+/** Pure: CreditHours from the ledger's inputs, for [since, inp.now]. Undefined when no moment in it was on credits. */
+export function creditHoursOf(inp: CreditsInputs, since: number): CreditHours | undefined {
+  const overage = [...inp.overage].sort((a, b) => a.ts - b.ts);
+  const spent = inp.extraUsage?.enabled === false ? [] : spentSpans(inp.readings);
+  const at = (ts: number): boolean => {
+    const h = headerAt(overage, ts);
+    if (h) return h.inUse === true;
+    return spent.some((s) => ts > s.from && ts <= s.to);
+  };
+  // The stretches: the spent windows, and each in-use reading for as long as it stands.
+  const raw = [
+    ...spent.map((s) => ({ from: s.from, to: s.to })),
+    ...overage.filter((o) => o.inUse).map((o) => ({ from: o.ts - HEADER_LAG_MS, to: o.ts + HEADER_STALE_MS })),
+  ].map((s) => ({ from: Math.max(s.from, since), to: Math.min(s.to, inp.now) })).filter((s) => s.to > s.from).sort((a, b) => a.from - b.from);
+  const spans: CreditHours["spans"] = [];
+  for (const s of raw) {
+    const last = spans[spans.length - 1];
+    if (last && s.from <= last.to) last.to = Math.max(last.to, s.to);
+    else spans.push({ ...s });
+  }
+  if (!spans.length) return undefined;
+  return { spans, hours: spans.reduce((n, s) => n + (s.to - s.from), 0) / HOUR, at };
+}
+
+/** CreditHours from this machine's ledger for the `days` before now (or [since, now]). Never throws. */
+export function creditHours(since: number, opts: CreditsOptions = {}): CreditHours | undefined {
+  try {
+    const now = opts.now ?? Date.now();
+    const inp = creditsInputs(since, { ...opts, now });
+    if (nothingPast(inp)) return undefined;
+    return creditHoursOf(inp, since);
+  } catch {
+    return undefined;
+  }
+}
+
+/** "Dec 1 11:15 to Dec 5 00:30": the first and last moment on credits, local time. */
+export function creditHoursText(c: CreditHours): string {
+  const day = (ms: number) => new Date(ms).toLocaleDateString("en-US", { month: "short", day: "numeric" });
+  const t = (ms: number) => { const d = new Date(ms); return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`; };
+  const from = c.spans[0].from, to = c.spans[c.spans.length - 1].to;
+  return day(from) === day(to) ? `${day(from)} ${t(from)} to ${t(to)}` : `${day(from)} ${t(from)} to ${day(to)} ${t(to)}`;
+}
+
+// ---------------------------------------------------------------------------
 // Before it happens: what running out early would cost (H2)
 // ---------------------------------------------------------------------------
 

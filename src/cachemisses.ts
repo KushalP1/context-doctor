@@ -49,7 +49,8 @@ import { CACHE_WRITE_1H, CACHE_WRITE_5M, requestCost } from "./pricing.js";
 import { compareVersions } from "./modelswitch.js";
 import { diagnosedMisses, missLogPath, MISS_CAUSES, statedMisses, type DiagnosedMisses, type Rewrite, type StatedMiss } from "./missledger.js";
 import { readCacheKeepalive, type CacheKeepalive } from "./claudedir.js";
-import { coldReturns, renderColdReturns, type ColdReturnReport } from "./coldreturns.js";
+import { coldReturns, renderColdReturns, type ColdReturnReport, type CreditReturns } from "./coldreturns.js";
+import { creditHours, creditHoursText, type CreditHours } from "./credits.js";
 
 /** Dollars as a person reads them: "$1,925", "$12.26", "$0". */
 function money(n: number): string {
@@ -166,6 +167,27 @@ export interface CacheMissReport {
   coldReturns: ColdReturnReport;
   /** Requests the cache never saw (#111948); only when there are any. */
   uncached?: UncachedReport;
+  /** The hours on usage credits (L1), when the limits ledger shows any in the period: left out of the 1-hour share's version comparison. */
+  credits?: CreditHoursReport;
+}
+
+/**
+ * The main conversation on usage credits (L1). There Claude Code 2.1.331+
+ * writes a 5-minute cache unless a setting says otherwise (credits.ts
+ * CreditHours), so a fall in the 1-hour share then is credits, not the
+ * version; the version comparison ("Changes after an upgrade") leaves these
+ * hours out, and they are named here instead.
+ */
+export interface CreditHoursReport {
+  /** "Dec 1 11:15 to Dec 5 00:30", local time, and the hours on credits in all. */
+  when: string;
+  hours: number;
+  /** Main-chain requests then, and the 1-hour share of their cache writes; the share outside those hours. */
+  requests: number;
+  oneHourShare?: number;
+  otherOneHourShare?: number;
+  /** The cold returns then (coldreturns.ts), when any. */
+  returns?: CreditReturns;
 }
 
 /** One Claude Code version's requests (the `version` every transcript line carries). */
@@ -719,8 +741,12 @@ function recommend(byModel: CacheMissReport["byModel"], bySize: CacheMissReport[
   return out;
 }
 
-export function cacheMisses(days = 30, paths?: string[], onProgress?: (done: number, total: number) => void, missLog = missLogPath()): CacheMissReport {
+export function cacheMisses(days = 30, paths?: string[], onProgress?: (done: number, total: number) => void, missLog = missLogPath(), credits?: CreditHours | null): CacheMissReport {
   const since = Date.now() - days * 86_400_000;
+  // The hours on usage credits (L1): this machine's limits ledger when the report reads this machine's
+  // transcripts; with `paths` given, only what the caller passes (null or nothing: none).
+  const onCredits = credits === null ? undefined : credits ?? (paths ? undefined : creditHours(since));
+  const creditTtl = { requests: 0, oneHour: 0, fiveMinute: 0 }, otherTtl = { oneHour: 0, fiveMinute: 0 };
   // Claude Code transcripts: they record the API's cache usage per request.
   const targets = paths ?? listSessions(10_000).filter((s) => isClaudeSession(s) && s.modifiedAt.getTime() >= since).map((s) => s.path);
   const models = new Map<string, MissStats>();
@@ -764,6 +790,12 @@ export function cacheMisses(days = 30, paths?: string[], onProgress?: (done: num
         (writeUsd, info) => {
           requests++;
           cacheWriteUsd += writeUsd;
+          // On usage credits the cache is 5 minutes by Claude Code's own rule: not the version's doing (L1).
+          const onCredit = onCredits?.at(info.at) ?? false;
+          const tally = onCredit ? creditTtl : otherTtl;
+          if (onCredit) creditTtl.requests++;
+          tally.oneHour += info.oneHour;
+          tally.fiveMinute += info.fiveMinute;
           if (!info.version) return;
           const v = versionOf(info.version);
           v.requests++;
@@ -771,11 +803,13 @@ export function cacheMisses(days = 30, paths?: string[], onProgress?: (done: num
           v.writes += info.write;
           v.oneHour += info.oneHour;
           v.fiveMinute += info.fiveMinute;
-          const key = `${info.model ?? "an unknown model"}${info.entrypoint ? ` in ${info.entrypoint}` : ""}`;
-          const t = v.ttlBy.get(key) ?? v.ttlBy.set(key, { requests: 0, oneHour: 0, fiveMinute: 0 }).get(key)!;
-          t.requests++;
-          t.oneHour += info.oneHour;
-          t.fiveMinute += info.fiveMinute;
+          if (!onCredit) {
+            const key = `${info.model ?? "an unknown model"}${info.entrypoint ? ` in ${info.entrypoint}` : ""}`;
+            const t = v.ttlBy.get(key) ?? v.ttlBy.set(key, { requests: 0, oneHour: 0, fiveMinute: 0 }).get(key)!;
+            t.requests++;
+            t.oneHour += info.oneHour;
+            t.fiveMinute += info.fiveMinute;
+          }
           v.from = Math.min(v.from, info.at);
           v.to = Math.max(v.to, info.at);
           if (info.first !== undefined && info.first > 1000) v.firsts.push(info.first);
@@ -803,6 +837,18 @@ export function cacheMisses(days = 30, paths?: string[], onProgress?: (done: num
   const finish = (s: MissStats): MissStats => ({ ...s, rate: s.eligible ? s.misses / s.eligible : 0 });
   const byModel = [...models.entries()].map(([model, s]) => ({ model, ...finish(s) })).sort((a, b) => b.rate - a.rate);
   const bySize = SIZE_BUCKETS.filter(([b]) => sizes.has(b)).map(([bucket]) => ({ bucket, ...finish(sizes.get(bucket)!) }));
+  const cold = coldReturns(days, targets, undefined, onCredits?.at);
+  const share = (t: { oneHour: number; fiveMinute: number }) => (t.oneHour + t.fiveMinute > 0 ? t.oneHour / (t.oneHour + t.fiveMinute) : undefined);
+  const creditReport: CreditHoursReport | undefined = onCredits && (creditTtl.requests || cold.credits)
+    ? {
+        when: creditHoursText(onCredits),
+        hours: onCredits.hours,
+        requests: creditTtl.requests,
+        ...(share(creditTtl) !== undefined ? { oneHourShare: share(creditTtl) } : {}),
+        ...(share(otherTtl) !== undefined ? { otherOneHourShare: share(otherTtl) } : {}),
+        ...(cold.credits ? { returns: cold.credits } : {}),
+      }
+    : undefined;
   return {
     days,
     transcripts: targets.length,
@@ -823,8 +869,9 @@ export function cacheMisses(days = 30, paths?: string[], onProgress?: (done: num
     ...versionReport(versions),
     diagnosed: diagnosedMisses(since, missLog),
     late: lateReport(late),
-    coldReturns: coldReturns(days, targets),
+    coldReturns: cold,
     ...(uncached.requests ? { uncached } : {}),
+    ...(creditReport ? { credits: creditReport } : {}),
   };
 }
 
@@ -1164,6 +1211,8 @@ export function renderCacheMisses(r: CacheMissReport, limitLines?: string[]): st
   } else if (shown.length >= 2) {
     out.push("", "No step change between versions that the numbers support.");
   }
+  const credits = renderCreditHours(r.credits);
+  if (credits.length) out.push("", ...credits);
   if (r.recommendations.length) {
     out.push("", "What the data supports:");
     for (const rec of r.recommendations) out.push(`  • ${rec}`);
@@ -1186,6 +1235,32 @@ export function renderCacheMisses(r: CacheMissReport, limitLines?: string[]): st
   const cold = renderColdReturns(r.coldReturns);
   if (cold.length) out.push("", ...cold, ...keepaliveNote(r.keepalive));
   return out.join("\n");
+}
+
+/**
+ * The hours on usage credits, in plain words (L1): "On usage credits (Dec 1
+ * 11:15 to Dec 5 00:30, 85 hours) Claude Code writes a 5-minute cache
+ * unless promptCacheTtl says otherwise: 15% of cache writes were 1 hour
+ * then, 89% the rest of the time. 124 returns within the hour re-wrote $200
+ * above cache-read price; a 1-hour cache would have read them. These hours
+ * are left out of "Changes after an upgrade". Priced as a setting:
+ * context-doctor fix (cache-ttl)."
+ */
+export function renderCreditHours(c: CreditHoursReport | undefined): string[] {
+  if (!c) return [];
+  const h = Math.max(1, Math.round(c.hours));
+  const hours = c.hours >= 48 ? `${Math.round(c.hours / 24 * 10) / 10} days` : `${h} hour${h === 1 ? "" : "s"}`;
+  const parts = [`On usage credits (${c.when}, ${hours}) Claude Code writes a 5-minute cache unless promptCacheTtl says otherwise.`];
+  const whole = (x: number) => `${Math.round(x * 100)}%`;
+  if (c.oneHourShare !== undefined) parts.push(`${whole(c.oneHourShare)} of cache writes were 1 hour then${c.otherOneHourShare !== undefined ? `, ${whole(c.otherOneHourShare)} the rest of the time` : ""}.`);
+  const ret = c.returns;
+  if (ret && ret.withinHour > 0) {
+    parts.push(`${ret.withinHour} return${ret.withinHour === 1 ? "" : "s"} within the hour re-wrote ${money(ret.withinHourUsd)} above cache-read price; a 1-hour cache would have read ${ret.withinHour === 1 ? "it" : "them"}${ret.returns > ret.withinHour ? ` (${ret.returns} returns on credits in all, ${money(ret.rewriteUsd)})` : ""}.`);
+  } else if (ret) {
+    parts.push(`${ret.returns} return${ret.returns === 1 ? "" : "s"} after the cache expired re-wrote ${money(ret.rewriteUsd)} above cache-read price.`);
+  }
+  parts.push(`These hours are left out of "Changes after an upgrade": the 5-minute cache there is credits, not the version. Priced as a setting: context-doctor fix (cache-ttl).`);
+  return wrap(parts.join(" "), 76);
 }
 
 /** Under the cold returns: Claude Code renews the cache itself on this account, so keep-warm stands down there. */

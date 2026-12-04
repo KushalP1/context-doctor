@@ -44,7 +44,8 @@
 import { type Extractor } from "./scan.js";
 import { type DiagnosedMisses, type Rewrite, type StatedMiss } from "./missledger.js";
 import { type CacheKeepalive } from "./claudedir.js";
-import { type ColdReturnReport } from "./coldreturns.js";
+import { type ColdReturnReport, type CreditReturns } from "./coldreturns.js";
+import { type CreditHours } from "./credits.js";
 export type MissCause = "model switch" | "context edited" | "after an API error" | "over 20 new blocks" | "nothing visible";
 export interface CacheMiss {
     path: string;
@@ -149,6 +150,26 @@ export interface CacheMissReport {
     coldReturns: ColdReturnReport;
     /** Requests the cache never saw (#111948); only when there are any. */
     uncached?: UncachedReport;
+    /** The hours on usage credits (L1), when the limits ledger shows any in the period: left out of the 1-hour share's version comparison. */
+    credits?: CreditHoursReport;
+}
+/**
+ * The main conversation on usage credits (L1). There Claude Code 2.1.331+
+ * writes a 5-minute cache unless a setting says otherwise (credits.ts
+ * CreditHours), so a fall in the 1-hour share then is credits, not the
+ * version; the version comparison ("Changes after an upgrade") leaves these
+ * hours out, and they are named here instead.
+ */
+export interface CreditHoursReport {
+    /** "Dec 1 11:15 to Dec 5 00:30", local time, and the hours on credits in all. */
+    when: string;
+    hours: number;
+    /** Main-chain requests then, and the 1-hour share of their cache writes; the share outside those hours. */
+    requests: number;
+    oneHourShare?: number;
+    otherOneHourShare?: number;
+    /** The cold returns then (coldreturns.ts), when any. */
+    returns?: CreditReturns;
 }
 /** One Claude Code version's requests (the `version` every transcript line carries). */
 export interface VersionStats {
@@ -303,7 +324,7 @@ export declare function uncachedCheck(days?: number, paths?: string[]): {
     status: "warn";
     detail: string;
 } | undefined;
-export declare function cacheMisses(days?: number, paths?: string[], onProgress?: (done: number, total: number) => void, missLog?: string): CacheMissReport;
+export declare function cacheMisses(days?: number, paths?: string[], onProgress?: (done: number, total: number) => void, missLog?: string, credits?: CreditHours | null): CacheMissReport;
 /** The late re-writes section, or nothing when there are none. */
 export declare function renderLate(l: CacheMissReport["late"]): string[];
 interface VersionAcc {
@@ -351,6 +372,16 @@ export declare function cacheMissesLine(r: CacheMissReport): string[];
 /** Claude Code's own diagnosis, or how to start recording it. */
 export declare function renderDiagnosed(d: DiagnosedMisses): string[];
 export declare function renderCacheMisses(r: CacheMissReport, limitLines?: string[]): string;
+/**
+ * The hours on usage credits, in plain words (L1): "On usage credits (Dec 1
+ * 11:15 to Dec 5 00:30, 85 hours) Claude Code writes a 5-minute cache
+ * unless promptCacheTtl says otherwise: 15% of cache writes were 1 hour
+ * then, 89% the rest of the time. 124 returns within the hour re-wrote $200
+ * above cache-read price; a 1-hour cache would have read them. These hours
+ * are left out of "Changes after an upgrade". Priced as a setting:
+ * context-doctor fix (cache-ttl)."
+ */
+export declare function renderCreditHours(c: CreditHoursReport | undefined): string[];
 /** Under the cold returns: Claude Code renews the cache itself on this account, so keep-warm stands down there. */
 export declare function keepaliveNote(k: CacheKeepalive | undefined): string[];
 export {};

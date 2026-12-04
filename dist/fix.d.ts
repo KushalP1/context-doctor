@@ -100,6 +100,17 @@ export interface Fix {
         usd: number;
         unpriced?: number;
     };
+    /**
+     * cache-ttl: the part of `savedUsd` from the hours on usage credits (L1),
+     * where Claude Code writes a 5-minute cache unless the setting says
+     * otherwise; net of the 1-hour write premium.
+     */
+    creditHours?: {
+        savedUsd: number;
+        requests: number;
+        keptWarm: number;
+        when: string;
+    };
 }
 /** The measurements a plan is made from (so the plan itself is testable without a machine's history). */
 export interface FixInputs {
@@ -137,6 +148,12 @@ export interface FixInputs {
     };
     ttl?: CacheTtlReport;
     currentTtl?: CurrentTtl;
+    /** The hours on usage credits in the period (credits.ts creditHours), and the window used up now with extra usage on, if one is (onCreditsNow). */
+    creditHours?: {
+        when: string;
+        hours: number;
+        now?: "seven_day" | "five_hour";
+    };
     autopilot?: {
         on: boolean;
         reachableUsd: number;

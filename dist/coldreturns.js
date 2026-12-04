@@ -35,7 +35,7 @@
  */
 import { listSessions, isClaudeSession, replyCounter } from "./session.js";
 import { rowsOf } from "./scan.js";
-import { addToSplit, coldResumeEvents, emptyIdleSplit, idleSplitText, limitAt, REQUEST_ROWS, writtenTtlMs } from "./coldresume.js";
+import { addToSplit, coldResumeEvents, emptyIdleSplit, idleSplitText, limitAt, newerSince, REQUEST_ROWS, writtenTtlMs } from "./coldresume.js";
 import { readClaudeReadings } from "./limits.js";
 import { rateCard, ratesAt, requestCost } from "./pricing.js";
 import { formatTokens, realModel } from "./tokens.js";
@@ -154,6 +154,7 @@ export function coldReturnsInTranscript(path, since = 0, now = Date.now(), runRo
         pauses.push({ gapMs: now - prev.at, ttlMs: ttl, pingUsd: card ? pingUsd(prev.total, ratesAt(card, prev.total)) : 0, avoidableUsd: 0 });
     }
     // Compacted on return: the cold-resume replay's figure for the same request.
+    let newest;
     if (returns.length) {
         const net = new Map(coldResumeEvents(path, undefined, undefined, coldRows, limit).map((c) => [c.at, c]));
         for (const r of returns) {
@@ -163,9 +164,10 @@ export function coldReturnsInTranscript(path, since = 0, now = Date.now(), runRo
             r.compactedUsd = r.billedUsd - c.netUsd;
             if (c.idle)
                 r.idle = c.idle;
+            newest = newerSince(newest, c.version);
         }
     }
-    return { returns, pauses, readded };
+    return { returns, pauses, readded, ...(newest ? { newest } : {}) };
 }
 const num = (x) => (typeof x === "number" && Number.isFinite(x) && x > 0 ? x : 0);
 /** Keeping warm for up to `hours` after each request, not knowing when the person is back. */
@@ -203,11 +205,12 @@ function row(bucket, rs) {
     };
 }
 /** Every main transcript of the last `days` (or `paths`). */
-export function coldReturns(days = 30, paths, now = Date.now()) {
+export function coldReturns(days = 30, paths, now = Date.now(), onCredits) {
     const since = now - days * 86_400_000;
     const targets = paths ?? listSessions(10_000).filter((s) => isClaudeSession(s) && s.modifiedAt.getTime() >= since).map((s) => s.path);
     const returns = [], pauses = [], readded = [];
     const runRows = new Set(), coldRows = new Set();
+    let newest;
     // The limits ledger, for Claude Code's own idle compaction (it skips a session at 70% of a limit).
     let limit;
     try {
@@ -220,6 +223,7 @@ export function coldReturns(days = 30, paths, now = Date.now()) {
             returns.push(...one.returns);
             pauses.push(...one.pauses);
             readded.push(...one.readded);
+            newest = newerSince(newest, one.newest);
         }
         catch {
             /* one unreadable transcript must not sink the report */
@@ -231,6 +235,11 @@ export function coldReturns(days = 30, paths, now = Date.now()) {
     for (const r of returns)
         if (r.compactedUsd !== undefined)
             addToSplit(idle, r.idle, r.billedUsd - r.compactedUsd);
+    if (newest)
+        idle.newest = newest;
+    // On usage credits (L1): the returns then, and those a 1-hour cache would have read.
+    const onCredit = onCredits ? returns.filter((r) => onCredits(r.at)) : [];
+    const within = onCredit.filter((r) => r.ttlMs < HOUR && r.gapMs < HOUR && r.sameModel);
     return {
         days,
         returns: returns.length,
@@ -245,6 +254,7 @@ export function coldReturns(days = 30, paths, now = Date.now()) {
         largest: [...returns].sort((a, b) => b.rewriteUsd - a.rewriteUsd).slice(0, 10),
         idle,
         offered: returns.filter((r) => r.compactedUsd !== undefined).length,
+        ...(onCredit.length ? { credits: { returns: onCredit.length, rewriteUsd: onCredit.reduce((n, r) => n + r.rewriteUsd, 0), withinHour: within.length, withinHourUsd: within.reduce((n, r) => n + r.rewriteUsd, 0) } } : {}),
     };
 }
 /** `text` in lines of at most `width` characters. */

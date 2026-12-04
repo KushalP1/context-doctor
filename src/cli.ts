@@ -89,6 +89,7 @@ import { claudeMcpConfigs, MCP_ROWS } from "./mcpschema.js";
 import { effectiveEnv, settingsSources, shellSet, underClaudeCode } from "./effective.js";
 import { SettingsError } from "./settingsedit.js";
 import { currentTtl, estimateCacheTtl, renderCacheTtl, setCacheTtl, settingKey, subagentTranscripts, ttlUnsupported, CACHE_TTL_SINCE, type Ttl } from "./cachettl.js";
+import { creditHours, creditHoursText } from "./credits.js";
 import { claudeDir } from "./claudedir.js";
 import { claudeCodeSession, collectSpend, renderSpend, renderSpendShare, sessionPriceEnded, spendBasis, spendReport } from "./spend.js";
 import { buildExport, defaultDeveloper, exportFileName, mergeExports, readExports, renderExportDone, renderMerge } from "./spendteam.js";
@@ -468,7 +469,10 @@ async function measureFixInputs(days: number): Promise<{ inputs: FixInputs; prun
     if (cw.sessions > 0 && est) compactWindow = { window: est.window, savedUsd: est.savedUsd, savedShare: est.savedPct, compactionsPerWeek: (est.compactions / cw.days) * 7, nowPerWeek: (cw.actualCompactions / cw.days) * 7, ...(appLines.length ? { app: { lines: appLines, answered: app.answers.map((a) => modelName(a.model)), leftSessions: cw.leftAlone?.sessions ?? 0 } } : {}), ...claudeDefaultOf(cw, compactWindowAuto(undefined, process.env, cwd)) };
   }
   const ttling = progressLine("Replaying both cache lifetimes");
-  const ttl = estimateCacheTtl(days, { onProgress: ttling.tick });
+  // The hours on usage credits (L1): the cache-ttl lever says its part from them apart.
+  const credits = creditHours(Date.now() - days * 86_400_000);
+  const creditsNowWindow = credits ? onCreditsNow() : undefined;
+  const ttl = estimateCacheTtl(days, { onProgress: ttling.tick, ...(credits ? { credits: credits.at } : {}) });
   ttling.clear();
   const sources = settingsSources({ cwd });
   // The subagents' model: what the variable would move, and a value the user already set (their settings.json, or this shell).
@@ -546,6 +550,7 @@ async function measureFixInputs(days: number): Promise<{ inputs: FixInputs; prun
       compactWindow,
       ttl,
       currentTtl: currentTtl(),
+      ...(credits ? { creditHours: { when: creditHoursText(credits), hours: credits.hours, ...(creditsNowWindow ? { now: creditsNowWindow } : {}) } } : {}),
       autopilot: { on: autopilotOnNow, reachableUsd: report.reachableUsd, reachableShare: report.billedUsd > 0 ? report.reachableUsd / report.billedUsd : 0, unreachableSessions: report.unreachableSessions, sessions },
       toolSearchOff,
       mcpServers: toolSearchOff ? servers.length : 0,
@@ -1651,10 +1656,11 @@ async function main(): Promise<void> {
     }
     if (sub !== "status") usageError(`Usage: context-doctor cache-ttl [status | 1h | 5m | off] [--subagents]; got "${sub}".`);
     const reading = progressLine("Replaying your sessions at both cache lifetimes");
-    const report = estimateCacheTtl(args.days ?? 30, { onProgress: reading.tick });
+    const credits = creditHours(Date.now() - (args.days ?? 30) * 86_400_000);
+    const report = estimateCacheTtl(args.days ?? 30, { onProgress: reading.tick, ...(credits ? { credits: credits.at } : {}) });
     reading.clear();
     const current = currentTtl();
-    console.log(args.json ? JSON.stringify({ ...report, current }, null, 2) : renderCacheTtl(report, current, claudeCodeInstallsFromEnv(), selfCommand));
+    console.log(args.json ? JSON.stringify({ ...report, current }, null, 2) : renderCacheTtl(report, current, claudeCodeInstallsFromEnv(), selfCommand, credits ? creditHoursText(credits) : undefined));
     return;
   }
 

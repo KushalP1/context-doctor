@@ -49,7 +49,7 @@ import { forEachLine, listSessions, isClaudeSession } from "./session.js";
 import { rateCard, ratesAt } from "./pricing.js";
 import { priceBasis } from "./orgrates.js";
 import { contextWindowFor, realModel } from "./tokens.js";
-import { adviseTtl, CACHE_TTL_SINCE, estimateCacheTtl, subagentTranscripts, type CacheTtlReport, type CurrentTtl, type TtlKind } from "./cachettl.js";
+import { adviseTtl, CACHE_TTL_SINCE, creditsTtlSaving, estimateCacheTtl, subagentTranscripts, type CacheTtlReport, type CurrentTtl, type TtlKind } from "./cachettl.js";
 import { compareVersions, describeInstalls, type ClaudeCodeInstall } from "./modelswitch.js";
 import type { SessionHost } from "./starts.js";
 import { ABSENT, getPath, parseSettingsText, readSettings, removeFile, sameJson, setJsonPath, SettingsError, settingsLockPath, withLock, withSettingsLock, writeAtomic } from "./settingsedit.js";
@@ -115,6 +115,12 @@ export interface Fix {
    * `savedUsd`.
    */
   reloadsAfterCompaction?: { reloads: number; compactions: number; ofCompactions: number; usd: number; unpriced?: number };
+  /**
+   * cache-ttl: the part of `savedUsd` from the hours on usage credits (L1),
+   * where Claude Code writes a 5-minute cache unless the setting says
+   * otherwise; net of the 1-hour write premium.
+   */
+  creditHours?: { savedUsd: number; requests: number; keptWarm: number; when: string };
 }
 
 /** The measurements a plan is made from (so the plan itself is testable without a machine's history). */
@@ -140,6 +146,8 @@ export interface FixInputs {
   };
   ttl?: CacheTtlReport;
   currentTtl?: CurrentTtl;
+  /** The hours on usage credits in the period (credits.ts creditHours), and the window used up now with extra usage on, if one is (onCreditsNow). */
+  creditHours?: { when: string; hours: number; now?: "seven_day" | "five_hour" };
   autopilot?: { on: boolean; reachableUsd: number; reachableShare: number; unreachableSessions: number; sessions: number };
   /** ENABLE_TOOL_SEARCH in Claude Code's settings env, when it switches tool search off. */
   toolSearchOff?: string;
@@ -366,6 +374,18 @@ function tooOldLine(old: ClaudeCodeInstall[], since: string, hosts: SessionHost[
 /** Below this a priced fix is not worth a setting. */
 const MIN_USD = 1;
 
+/**
+ * Under the cache-ttl lever (L1): its part from the hours on usage credits,
+ * and, when a limit is used up now with extra usage on, what that means
+ * until the reset. Read from the 2.1.334 binary: the setting comes before
+ * the usage-credits rule, so "1h" holds on credits too.
+ */
+function creditDetail(c: NonNullable<Fix["creditHours"]>, now?: "seven_day" | "five_hour"): string[] {
+  const out = [`${money(c.savedUsd)} of it in the hours on usage credits (${c.when}, ${c.requests.toLocaleString("en-US")} requests), net of the 1-hour write premium${c.keptWarm ? `: ${c.keptWarm} return${c.keptWarm === 1 ? "" : "s"} kept warm` : ""}. On credits Claude Code writes a 5-minute cache unless this setting says otherwise.`];
+  if (now) out.push(`You are on usage credits now (your ${now === "seven_day" ? "weekly" : "5-hour"} limit is used up): until it resets, each pause over 5 minutes writes the whole context again unless this is set.`);
+  return out;
+}
+
 export const money = (n: number): string => (n >= 100 ? `$${Math.round(n).toLocaleString("en-US")}` : `$${n.toFixed(2)}`);
 const pct = (x: number) => `${Math.round(x * 100)}%`;
 const k = (n: number) => `${Math.round(n / 1000)}k`;
@@ -421,6 +441,9 @@ export function planFixes(i: FixInputs): Fix[] {
     const key = kind === "main" ? "promptCacheTtl" : "subagentPromptCacheTtl";
     const who = kind === "main" ? "main conversation" : "subagents";
     if (a && a.ttl !== set) {
+      // The hours on usage credits, said apart (L1): there Claude Code writes 5 minutes unless this setting says otherwise.
+      const ch = kind === "main" && a.ttl === "1h" ? creditsTtlSaving(r) : undefined;
+      const credit = ch && i.creditHours && ch.usd >= MIN_USD ? { savedUsd: Math.min(ch.usd, a.savedUsd), requests: ch.requests, keptWarm: ch.keptWarm, when: i.creditHours.when } : undefined;
       fixes.push({
         id,
         title: `Cache lifetime, ${who}: ${a.ttl === "1h" ? "1 hour" : "5 minutes"}`,
@@ -432,6 +455,7 @@ export function planFixes(i: FixInputs): Fix[] {
         change: `${where}: ${key} = "${a.ttl}" (Claude Code 2.1.243+)`,
         state: "available",
         value: a.ttl,
+        ...(credit ? { creditHours: credit, detail: creditDetail(credit, i.creditHours?.now) } : {}),
       });
     } else if (set) {
       fixes.push({ id, title: `Cache lifetime, ${who}: ${set}`, basis: "set", quality: "none", change: `${key} = "${set}"`, state: "applied", note: `${key} is "${set}"`, value: set });

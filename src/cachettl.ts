@@ -81,6 +81,23 @@ export interface TtlReplay {
   wentColdAt5m: number;
   /** Requests on models with no known price (not in the dollar figures). */
   unpriced: number;
+  /**
+   * The same replay over the requests made while on usage credits (L1;
+   * credits.ts creditHours), when any were: there Claude Code writes a
+   * 5-minute cache unless a setting says otherwise. `billedUsd - at1hUsd` is
+   * what `promptCacheTtl: "1h"` would have saved in those hours, net of the
+   * 1-hour write premium. Main conversation only.
+   */
+  credits?: TtlCredits;
+}
+
+/** The replay's figures over the requests on usage credits. */
+export interface TtlCredits {
+  requests: number;
+  billedUsd: number;
+  at1hUsd: number;
+  /** Of them, cold re-writes a 1-hour cache would have kept warm. */
+  keptWarmAt1h: number;
 }
 
 export interface CacheTtlReport {
@@ -96,6 +113,8 @@ interface Acc extends TtlReplay {
   writes1h: number;
 }
 
+const emptyCredits = (): TtlCredits => ({ requests: 0, billedUsd: 0, at1hUsd: 0, keptWarmAt1h: 0 });
+
 const num = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0);
 
 /**
@@ -103,7 +122,7 @@ const num = (v: unknown): number => (typeof v === "number" && Number.isFinite(v)
  * `sidechains`: a subagent's own transcript, whose rows are all sidechain
  * rows; a main transcript skips them. Returns the requests counted.
  */
-export function replayTtlTranscript(path: string, acc: Acc, since: number, until = Infinity, sidechains = false, runRows?: Set<string>, otherIds?: Set<string>): number {
+export function replayTtlTranscript(path: string, acc: Acc, since: number, until = Infinity, sidechains = false, runRows?: Set<string>, otherIds?: Set<string>, onCredits?: (ts: number) => boolean): number {
   let prev: { at: number; ttl: number; total: number; model: string } | undefined;
   let lastTtl = FIVE_MIN;
   let compacted = false;
@@ -157,6 +176,13 @@ export function replayTtlTranscript(path: string, acc: Acc, since: number, until
         const inp = p.inputPerM / 1e6;
         const rd = p.cacheReadPerM / 1e6;
         const continued = prev !== undefined && !compacted && prev.model === model;
+        // On usage credits (L1): this request's part of the 1-hour arm, said apart.
+        const credit = onCredits?.(at) ? (acc.credits ??= emptyCredits()) : undefined;
+        if (credit) {
+          credit.requests++;
+          credit.billedUsd += c.promptUsd + extra;
+          credit.at1hUsd += extra;
+        }
         for (const [ttl, mult] of [[FIVE_MIN, CACHE_WRITE_5M], [HOUR, CACHE_WRITE_1H]] as const) {
           let read = R, write = W;
           if (continued && prev) {
@@ -173,12 +199,18 @@ export function replayTtlTranscript(path: string, acc: Acc, since: number, until
               const kept = Math.max(0, Math.min(W, prev.total - R));
               read = R + kept;
               write = W - kept;
-              if (ttl === HOUR && kept > 0) acc.keptWarmAt1h++;
+              if (ttl === HOUR && kept > 0) {
+                acc.keptWarmAt1h++;
+                if (credit) credit.keptWarmAt1h++;
+              }
             }
           }
           const usd = I * inp + read * rd + write * inp * mult;
           if (ttl === FIVE_MIN) acc.at5mUsd += usd;
-          else acc.at1hUsd += usd;
+          else {
+            acc.at1hUsd += usd;
+            if (credit) credit.at1hUsd += usd;
+          }
         }
       }
     }
@@ -234,6 +266,8 @@ export interface TtlOptions {
   since?: number;
   /** Main sessions need this many requests in the period to count (savings' rule: 10). */
   minRequests?: number;
+  /** Whether a request at this time was on usage credits (credits.ts creditHours): the main conversation's replay says those apart. */
+  credits?: (ts: number) => boolean;
   onProgress?: (done: number, total: number) => void;
 }
 
@@ -252,12 +286,16 @@ export function estimateCacheTtl(days = 30, opts: TtlOptions = {}): CacheTtlRepo
     // Into a scratch accumulator first: a session counts only with enough requests.
     const one: Acc = { ...empty(), writes: 0, writes1h: 0 };
     try {
-      if (replayTtlTranscript(p, one, since, until, false, runRows) < minRequests) continue;
+      if (replayTtlTranscript(p, one, since, until, false, runRows, undefined, opts.credits) < minRequests) continue;
     } catch {
       continue;
     }
     main.transcripts++;
     for (const k of ["requests", "billedUsd", "at5mUsd", "at1hUsd", "keptWarmAt1h", "wentColdAt5m", "unpriced", "writes", "writes1h"] as const) main[k] += one[k];
+    if (one.credits) {
+      const c = (main.credits ??= emptyCredits());
+      for (const k of ["requests", "billedUsd", "at1hUsd", "keptWarmAt1h"] as const) c[k] += one.credits[k];
+    }
   }
   const subIds = new Set<string>();
   for (const [i, p] of subs.entries()) {
@@ -286,6 +324,33 @@ export function adviseTtl(r: TtlReplay): TtlAdvice | undefined {
   const saved = r.billedUsd - (best === "1h" ? r.at1hUsd : r.at5mUsd);
   if (saved < Math.max(MIN_SAVING_USD, MIN_SAVING_SHARE * r.billedUsd)) return undefined;
   return { ttl: best, savedUsd: saved, savedShare: saved / r.billedUsd };
+}
+
+/**
+ * The 1-hour lifetime over the hours on usage credits (L1): what it would
+ * have saved there, net of the 1-hour write premium (negative: it would have
+ * cost more). Undefined when no replayed request was on credits.
+ */
+export function creditsTtlSaving(r: TtlReplay): { usd: number; requests: number; keptWarm: number } | undefined {
+  const c = r.credits;
+  if (!c || !(c.billedUsd > 0)) return undefined;
+  return { usd: c.billedUsd - c.at1hUsd, requests: c.requests, keptWarm: c.keptWarmAt1h };
+}
+
+/**
+ * One sentence: "On usage credits (Dec 1 11:15 to Dec 5 00:30, 3,210
+ * requests) Claude Code writes a 5-minute cache unless promptCacheTtl says
+ * otherwise: "1h" there would have saved $198, net of the 1-hour write
+ * premium (124 returns kept warm)." `when` names the hours (credits.ts
+ * creditHoursText).
+ */
+export function creditsTtlLine(r: TtlReplay, when?: string): string | undefined {
+  const s = creditsTtlSaving(r);
+  if (!s || Math.abs(s.usd) < 0.005) return undefined;
+  const head = `On usage credits (${when ? `${when}, ` : ""}${s.requests.toLocaleString("en-US")} request${s.requests === 1 ? "" : "s"}) Claude Code writes a 5-minute cache unless promptCacheTtl says otherwise`;
+  return s.usd > 0
+    ? `${head}: "1h" there would have saved ${money(s.usd)}, net of the 1-hour write premium${s.keptWarm ? ` (${s.keptWarm} return${s.keptWarm === 1 ? "" : "s"} kept warm)` : ""}.`
+    : `${head}: "1h" there would have cost ${money(-s.usd)} more, the 1-hour write premium above what it keeps warm.`;
 }
 
 // -- The settings ---------------------------------------------------------------
@@ -365,6 +430,18 @@ function money(n: number): string {
 
 const pct = (x: number) => `${Math.round(x * 100)}%`;
 
+/** Words into lines of at most `width` characters. */
+function wrapTo(text: string, width: number): string[] {
+  const out: string[] = [];
+  let line = "";
+  for (const w of text.split(" ")) {
+    if (line && line.length + 1 + w.length > width) { out.push(line); line = w; }
+    else line = line ? `${line} ${w}` : w;
+  }
+  if (line) out.push(line);
+  return out;
+}
+
 function block(label: string, r: TtlReplay, set: Ttl | undefined, kind: TtlKind): string[] {
   const lines: string[] = [];
   lines.push(`${label}: ${r.requests.toLocaleString("en-US")} requests in ${r.transcripts} ${kind === "main" ? "sessions" : "subagent transcripts"}, ${pct(r.oneHourShare)} of cache writes at 1 hour`);
@@ -381,12 +458,15 @@ function block(label: string, r: TtlReplay, set: Ttl | undefined, kind: TtlKind)
   return lines;
 }
 
-export function renderCacheTtl(r: CacheTtlReport, current: CurrentTtl, installs: ClaudeCodeInstall[] = [], command = (s: string) => `context-doctor ${s}`): string {
+export function renderCacheTtl(r: CacheTtlReport, current: CurrentTtl, installs: ClaudeCodeInstall[] = [], command = (s: string) => `context-doctor ${s}`, creditsWhen?: string): string {
   const out: string[] = [];
   out.push("Prompt cache lifetime: 5 minutes or 1 hour (Claude Code's own setting)");
   out.push(`Last ${r.days} days, ${priceBasis()}; the same content is sent either way`);
   out.push("─".repeat(66));
   out.push(...block("Main conversation", r.main, current.main, "main"));
+  // The hours on usage credits, said apart: there the cache is 5 minutes unless the setting says otherwise (L1).
+  const onCredits = current.main ? undefined : creditsTtlLine(r.main, creditsWhen);
+  if (onCredits) out.push(...wrapTo(onCredits, 64).map((l) => `  ${l}`));
   out.push("");
   out.push(...block("Subagents", r.subagents, current.subagents, "subagents"));
   out.push("");

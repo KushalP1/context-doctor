@@ -13,7 +13,7 @@
  */
 import { basename, dirname } from "node:path";
 import { AutoClearer } from "./autoclear.js";
-import { addToSplit, coldResumeEvents, emptyIdleSplit, idleSplitText, limitAt } from "./coldresume.js";
+import { addToSplit, coldResumeEvents, emptyIdleSplit, idleSplitText, limitAt, newerSince } from "./coldresume.js";
 import { readClaudeReadings } from "./limits.js";
 import { listSessions, isClaudeSession } from "./session.js";
 import { rowsOf } from "./scan.js";
@@ -293,7 +293,7 @@ function settleReplay(path, rows, since, runRows, coldRows, replay, limit) {
     const cold = coldResumeEvents(path, undefined, undefined, coldRows, limit).filter((c) => c.at >= since);
     const idle = emptyIdleSplit();
     for (const c of cold)
-        addToSplit(idle, c.idle, c.netUsd);
+        addToSplit(idle, c.idle, c.netUsd, c.version);
     const pct = baseUsd > 0 ? (baseUsd - autoUsd) / baseUsd : 0;
     const rawPct = baseRaw > 0 ? (baseRaw - autoRaw) / baseRaw : 0;
     const dir = basename(dirname(path));
@@ -313,7 +313,7 @@ function settleReplay(path, rows, since, runRows, coldRows, replay, limit) {
         autopilotReachable: autopilotReaches(entrypoint),
         coldResumes: cold.length,
         coldResumeNetUsd: cold.reduce((n, c) => n + c.netUsd, 0),
-        ...(idle.claude || idle.older ? { coldResumeIdle: idle } : {}),
+        ...(idle.claude || idle.older || idle.newest ? { coldResumeIdle: idle } : {}),
     };
 }
 export function estimateSavings(days = 30, options = {}, paths, onProgress, replay = true) {
@@ -364,7 +364,8 @@ export function estimateSavings(days = 30, options = {}, paths, onProgress, repl
         coldResumeNetUsd: sum("coldResumeNetUsd"),
         coldResumeIdle: sessions.reduce((t, s) => {
             const x = s.coldResumeIdle;
-            return x ? { claudeUsd: t.claudeUsd + x.claudeUsd, claude: t.claude + x.claude, olderUsd: t.olderUsd + x.olderUsd, older: t.older + x.older } : t;
+            const newest = newerSince(t.newest, x?.newest);
+            return x ? { claudeUsd: t.claudeUsd + x.claudeUsd, claude: t.claude + x.claude, olderUsd: t.olderUsd + x.olderUsd, older: t.older + x.older, ...(newest ? { newest } : {}) } : t;
         }, emptyIdleSplit()),
     };
 }

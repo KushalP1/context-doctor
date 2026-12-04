@@ -153,7 +153,10 @@ test("a hand-split fixture: A is Claude Code's, B is Claude Code's once updated,
     assert.match(text, new RegExp(`Claude Code's own idle compaction could have taken 1 return of these \\(\\${money(a.netUsd)}\\): Claude Code 2\\.1\\.332\\+`));
     assert.match(text, new RegExp(`Yours: \\${money(total - a.netUsd)} over 4 returns`));
     assert.match(text, new RegExp(`1 return \\(\\${money(b.netUsd)}\\) ran on Claude Code before 2\\.1\\.332`));
-    assert.match(text, new RegExp(`yours may be as little as \\${money(total - a.netUsd - b.netUsd)}`));
+    // C, D and E ran on 2.1.332 already: no update is ahead, so no "after an update" figure (L1).
+    assert.match(text, /: you run 2\.1\.332 now, whose own idle compaction takes such returns while you are away, except on usage credits or with a 5-minute cache, where it does not run\./);
+    assert.doesNotMatch(text, /after an update/);
+    assert.equal(r.coldResumeIdle.newest, "2.1.332");
     // fix's advice says the same parts.
     const plan = renderFixPlan(30, 1000, [], [], undefined, { netUsd: total, returns: 5, hooked: true, idle: r.coldResumeIdle });
     assert.match(plan, new RegExp(`/compact when you come back to a big session after the cache expired: \\${money(total)} over 5 returns\\.\\n  Claude Code's own idle compaction could have taken 1 return`));
@@ -166,7 +169,7 @@ test("a hand-split fixture: A is Claude Code's, B is Claude Code's once updated,
 });
 
 test("nothing Claude Code would take: the split says it is all yours; no returns, nothing said", async () => {
-  assert.deepEqual(idleSplitText(10, 3, emptyIdleSplit()), ["All of it is yours: Claude Code's own idle compaction skips these (under 200k tokens, a 5-minute cache, or a limit at 70%+)."]);
+  assert.deepEqual(idleSplitText(10, 3, emptyIdleSplit()), ["All of it is yours: Claude Code's own idle compaction skips these (under 200k tokens, a 5-minute cache, on usage credits, or a limit at 70%+)."]);
   assert.deepEqual(idleSplitText(0, 0, emptyIdleSplit()), []);
   // A part that saved under a cent is not a sentence.
   assert.deepEqual(idleSplitText(1, 3, { claudeUsd: 0, claude: 0, olderUsd: 0.001, older: 2 }), []);

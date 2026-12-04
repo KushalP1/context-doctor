@@ -57,13 +57,14 @@ const REWRITE_SHARE = 0.6;
 const MIN_SAVING_USD = 1;
 const MIN_SAVING_SHARE = 0.02;
 const empty = () => ({ transcripts: 0, requests: 0, billedUsd: 0, at5mUsd: 0, at1hUsd: 0, oneHourShare: 0, keptWarmAt1h: 0, wentColdAt5m: 0, unpriced: 0 });
+const emptyCredits = () => ({ requests: 0, billedUsd: 0, at1hUsd: 0, keptWarmAt1h: 0 });
 const num = (v) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0);
 /**
  * Replay one transcript into `acc`, counting requests in [since, until).
  * `sidechains`: a subagent's own transcript, whose rows are all sidechain
  * rows; a main transcript skips them. Returns the requests counted.
  */
-export function replayTtlTranscript(path, acc, since, until = Infinity, sidechains = false, runRows, otherIds) {
+export function replayTtlTranscript(path, acc, since, until = Infinity, sidechains = false, runRows, otherIds, onCredits) {
     let prev;
     let lastTtl = FIVE_MIN;
     let compacted = false;
@@ -125,6 +126,13 @@ export function replayTtlTranscript(path, acc, since, until = Infinity, sidechai
                 const inp = p.inputPerM / 1e6;
                 const rd = p.cacheReadPerM / 1e6;
                 const continued = prev !== undefined && !compacted && prev.model === model;
+                // On usage credits (L1): this request's part of the 1-hour arm, said apart.
+                const credit = onCredits?.(at) ? (acc.credits ??= emptyCredits()) : undefined;
+                if (credit) {
+                    credit.requests++;
+                    credit.billedUsd += c.promptUsd + extra;
+                    credit.at1hUsd += extra;
+                }
                 for (const [ttl, mult] of [[FIVE_MIN, CACHE_WRITE_5M], [HOUR, CACHE_WRITE_1H]]) {
                     let read = R, write = W;
                     if (continued && prev) {
@@ -143,15 +151,21 @@ export function replayTtlTranscript(path, acc, since, until = Infinity, sidechai
                             const kept = Math.max(0, Math.min(W, prev.total - R));
                             read = R + kept;
                             write = W - kept;
-                            if (ttl === HOUR && kept > 0)
+                            if (ttl === HOUR && kept > 0) {
                                 acc.keptWarmAt1h++;
+                                if (credit)
+                                    credit.keptWarmAt1h++;
+                            }
                         }
                     }
                     const usd = I * inp + read * rd + write * inp * mult;
                     if (ttl === FIVE_MIN)
                         acc.at5mUsd += usd;
-                    else
+                    else {
                         acc.at1hUsd += usd;
+                        if (credit)
+                            credit.at1hUsd += usd;
+                    }
                 }
             }
         }
@@ -214,7 +228,7 @@ export function estimateCacheTtl(days = 30, opts = {}) {
         // Into a scratch accumulator first: a session counts only with enough requests.
         const one = { ...empty(), writes: 0, writes1h: 0 };
         try {
-            if (replayTtlTranscript(p, one, since, until, false, runRows) < minRequests)
+            if (replayTtlTranscript(p, one, since, until, false, runRows, undefined, opts.credits) < minRequests)
                 continue;
         }
         catch {
@@ -223,6 +237,11 @@ export function estimateCacheTtl(days = 30, opts = {}) {
         main.transcripts++;
         for (const k of ["requests", "billedUsd", "at5mUsd", "at1hUsd", "keptWarmAt1h", "wentColdAt5m", "unpriced", "writes", "writes1h"])
             main[k] += one[k];
+        if (one.credits) {
+            const c = (main.credits ??= emptyCredits());
+            for (const k of ["requests", "billedUsd", "at1hUsd", "keptWarmAt1h"])
+                c[k] += one.credits[k];
+        }
     }
     const subIds = new Set();
     for (const [i, p] of subs.entries()) {
@@ -247,6 +266,33 @@ export function adviseTtl(r) {
     if (saved < Math.max(MIN_SAVING_USD, MIN_SAVING_SHARE * r.billedUsd))
         return undefined;
     return { ttl: best, savedUsd: saved, savedShare: saved / r.billedUsd };
+}
+/**
+ * The 1-hour lifetime over the hours on usage credits (L1): what it would
+ * have saved there, net of the 1-hour write premium (negative: it would have
+ * cost more). Undefined when no replayed request was on credits.
+ */
+export function creditsTtlSaving(r) {
+    const c = r.credits;
+    if (!c || !(c.billedUsd > 0))
+        return undefined;
+    return { usd: c.billedUsd - c.at1hUsd, requests: c.requests, keptWarm: c.keptWarmAt1h };
+}
+/**
+ * One sentence: "On usage credits (Dec 1 11:15 to Dec 5 00:30, 3,210
+ * requests) Claude Code writes a 5-minute cache unless promptCacheTtl says
+ * otherwise: "1h" there would have saved $198, net of the 1-hour write
+ * premium (124 returns kept warm)." `when` names the hours (credits.ts
+ * creditHoursText).
+ */
+export function creditsTtlLine(r, when) {
+    const s = creditsTtlSaving(r);
+    if (!s || Math.abs(s.usd) < 0.005)
+        return undefined;
+    const head = `On usage credits (${when ? `${when}, ` : ""}${s.requests.toLocaleString("en-US")} request${s.requests === 1 ? "" : "s"}) Claude Code writes a 5-minute cache unless promptCacheTtl says otherwise`;
+    return s.usd > 0
+        ? `${head}: "1h" there would have saved ${money(s.usd)}, net of the 1-hour write premium${s.keptWarm ? ` (${s.keptWarm} return${s.keptWarm === 1 ? "" : "s"} kept warm)` : ""}.`
+        : `${head}: "1h" there would have cost ${money(-s.usd)} more, the 1-hour write premium above what it keeps warm.`;
 }
 // -- The settings ---------------------------------------------------------------
 const KEY = { main: "promptCacheTtl", subagents: "subagentPromptCacheTtl" };
@@ -298,6 +344,22 @@ function money(n) {
     return n < 0 ? `-${s}` : s;
 }
 const pct = (x) => `${Math.round(x * 100)}%`;
+/** Words into lines of at most `width` characters. */
+function wrapTo(text, width) {
+    const out = [];
+    let line = "";
+    for (const w of text.split(" ")) {
+        if (line && line.length + 1 + w.length > width) {
+            out.push(line);
+            line = w;
+        }
+        else
+            line = line ? `${line} ${w}` : w;
+    }
+    if (line)
+        out.push(line);
+    return out;
+}
 function block(label, r, set, kind) {
     const lines = [];
     lines.push(`${label}: ${r.requests.toLocaleString("en-US")} requests in ${r.transcripts} ${kind === "main" ? "sessions" : "subagent transcripts"}, ${pct(r.oneHourShare)} of cache writes at 1 hour`);
@@ -313,12 +375,16 @@ function block(label, r, set, kind) {
     lines.push(row("all at 1 hour", r.at1hUsd, `   ${d1 >= 0 ? "saves" : "costs"} ${money(Math.abs(d1))} (${pct(Math.abs(d1) / r.billedUsd)})${r.keptWarmAt1h ? `; ${r.keptWarmAt1h} cold re-writes kept warm` : ""}`));
     return lines;
 }
-export function renderCacheTtl(r, current, installs = [], command = (s) => `context-doctor ${s}`) {
+export function renderCacheTtl(r, current, installs = [], command = (s) => `context-doctor ${s}`, creditsWhen) {
     const out = [];
     out.push("Prompt cache lifetime: 5 minutes or 1 hour (Claude Code's own setting)");
     out.push(`Last ${r.days} days, ${priceBasis()}; the same content is sent either way`);
     out.push("─".repeat(66));
     out.push(...block("Main conversation", r.main, current.main, "main"));
+    // The hours on usage credits, said apart: there the cache is 5 minutes unless the setting says otherwise (L1).
+    const onCredits = current.main ? undefined : creditsTtlLine(r.main, creditsWhen);
+    if (onCredits)
+        out.push(...wrapTo(onCredits, 64).map((l) => `  ${l}`));
     out.push("");
     out.push(...block("Subagents", r.subagents, current.subagents, "subagents"));
     out.push("");

@@ -138,16 +138,32 @@ export interface ColdReturnReport {
     /** Of the compacted column's saving, the returns Claude Code's own idle compaction would have taken, of `offered` (the returns /compact is offered on). */
     idle: IdleSplit;
     offered: number;
+    /** The returns made while on usage credits (L1), when the caller said which hours those were and any came then. */
+    credits?: CreditReturns;
+}
+/**
+ * The cold returns on usage credits (L1): there Claude Code writes a
+ * 5-minute cache unless a setting says otherwise, so a pause of 5 to 60
+ * minutes re-writes the context where a 1-hour cache would have read it.
+ */
+export interface CreditReturns {
+    returns: number;
+    /** Above cache-read price. */
+    rewriteUsd: number;
+    /** Of them, on a 5-minute cache and back within the hour on the same model: a 1-hour cache would have read them. */
+    withinHour: number;
+    withinHourUsd: number;
 }
 /** One transcript's cold returns, pauses and re-added segments; `now` ends the last pause. */
 export declare function coldReturnsInTranscript(path: string, since?: number, now?: number, runRows?: Set<string>, coldRows?: Set<string>, limit?: (ts: number) => number | undefined): {
     returns: ColdReturn[];
     pauses: Pause[];
     readded: ReAdded[];
+    newest?: string;
 };
 /** Keeping warm for up to `hours` after each request, not knowing when the person is back. */
 export declare function keepWarmPolicy(pauses: Pause[], hours: number): KeepWarmPolicy;
 /** Every main transcript of the last `days` (or `paths`). */
-export declare function coldReturns(days?: number, paths?: string[], now?: number): ColdReturnReport;
+export declare function coldReturns(days?: number, paths?: string[], now?: number, onCredits?: (ts: number) => boolean): ColdReturnReport;
 /** The `cache-misses` section, or nothing when there were no cold returns. */
 export declare function renderColdReturns(r: ColdReturnReport): string[];
