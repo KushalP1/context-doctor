@@ -691,11 +691,17 @@ test("the usage pane, from a fixture home: opened by its command, drawn on the d
     assert.ok(button(desk, "period:today") && button(desk, "period:7d") && button(desk, "period:30d"));
     assert.match(button(desk, "period:today").props.label, /^Today \$\d+\.\d\d · [\d.]+[kM] tokens$/);
     assert.equal(button(desk, "period:today").props.variant, "primary");
-    assert.match(words, /Opus 5\.5\n\$\d+\.\d\d · [\d.]+[kM] tokens · 3 requests/);
+    // The fixture's Opus session ran 30-32 minutes ago: in the first half hour after local midnight it is yesterday's, and "Today" rightly leaves it out.
+    const opus = /Opus 5\.5\n\$\d+\.\d\d · [\d.]+[kM] tokens · 3 requests/;
+    if (new Date(now - 33 * MIN).toDateString() === new Date(now).toDateString())
+        assert.match(words, opus);
+    else
+        assert.doesNotMatch(words, opus);
     // The week holds the 3-day-old session too; its button shows that period's rows.
     await button(desk, "period:7d").props.onPress({});
     const week = await render(s, "Pane", "desktop", { bodyColumns: 80 }, USAGE_PANE);
     assert.match(texts(week).join("\n"), /Fable 5\.2\n\$\d+\.\d\d · [\d.]+[kM] tokens · 2 requests/);
+    assert.match(texts(week).join("\n"), opus);
     assert.equal(button(week, "period:7d").props.variant, "primary");
     const term = await render(s, "Pane", "terminal", { bodyColumns: 70 }, USAGE_PANE);
     assert.equal(find(term, (n) => n.type === "Svg"), undefined, "the terminal has no Svg");
