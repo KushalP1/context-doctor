@@ -2677,21 +2677,22 @@ const tenth = (v: number): string => (Math.round(v * 10) / 10).toFixed(1);
  * limit, its error, how many fit in a week, and whether it moved (from what
  * to what, and when). Too thin: says so, with no figure.
  */
-export function exchangeLine(e: Exchange): string {
+export function exchangeLine(e: Exchange, utc = false): string {
+  // `utc`: the clock of `limits --report`, a block pasted for others; local on screen.
   const whose = e.app === "claude" ? "" : `${e.label}: `;
   if (e.pct === undefined || e.err === undefined || e.why) return `${whose}What a full 5-hour window costs of your weekly limit: too thin to quote yet (${e.why ?? "no figure"}).`;
   const perWeek = Math.max(1, Math.round(100 / e.pct));
   const head = `${whose}${whose ? "a" : "A"} full 5-hour window is ${tenth(e.pct)}% of your weekly limit (±${tenth(Math.max(0.1, e.err))}), about ${perWeek} a week`;
   const m = e.moves[e.moves.length - 1];
   if (m) {
-    const when = Math.abs(m.prevEnd - m.at) > SAME_RESET_MS ? `between ${monthDay(m.prevEnd)} and ${monthDay(m.at)}` : `at the weekly reset of ${monthDay(m.at)}`;
-    const earlier = e.moves.length > 1 ? ` (the latest of ${e.moves.length} moves since ${monthDay(e.weeks[0].start)})` : "";
+    const when = Math.abs(m.prevEnd - m.at) > SAME_RESET_MS ? `between ${monthDay(m.prevEnd, utc)} and ${monthDay(m.at, utc)}` : `at the weekly reset of ${monthDay(m.at, utc)}`;
+    const earlier = e.moves.length > 1 ? ` (the latest of ${e.moves.length} moves since ${monthDay(e.weeks[0].start, utc)})` : "";
     return `${head}; it was ${tenth(m.pctBefore)}% (±${tenth(Math.max(0.1, m.errBefore))}) and moved ${when}${earlier}. Your model mix does not explain this: both limits count the same requests, so one of the two limits changed.`;
   }
   // When it was last measured, not "unchanged since": nothing is measured while either meter stands at 100% (L2).
-  const last = e.lastMeasured !== undefined ? monthDay(e.lastMeasured) : undefined;
-  if (e.compared >= 2) return `${head}; last measured ${last ?? monthDay(e.since)} (no move from ${monthDay(e.since)} to then).`;
-  return `${head} (${last && last !== monthDay(e.since) ? `measured ${monthDay(e.since)} to ${last}` : `since ${monthDay(e.since)}`}; one weekly window so far, nothing to compare yet).`;
+  const last = e.lastMeasured !== undefined ? monthDay(e.lastMeasured, utc) : undefined;
+  if (e.compared >= 2) return `${head}; last measured ${last ?? monthDay(e.since, utc)} (no move from ${monthDay(e.since, utc)} to then).`;
+  return `${head} (${last && last !== monthDay(e.since, utc) ? `measured ${monthDay(e.since, utc)} to ${last}` : `since ${monthDay(e.since, utc)}`}; one weekly window so far, nothing to compare yet).`;
 }
 
 /** "claude-fable-5-2" as "Fable 5.2"; any other id as it is. */
@@ -2784,7 +2785,7 @@ export function renderLimits(r: LimitsReport, pastLimit: string[] = [], ahead?: 
   if (r.claudeWindows.length === 1 && r.claudeWindows[0] === "seven_day") {
     out.push("", "No 5-hour window in Claude's readings: a plan without one (Ultra), so the weekly window is the limit.");
   }
-  if (r.exchange.length) out.push("", ...r.exchange.map(exchangeLine));
+  if (r.exchange.length) out.push("", ...r.exchange.map((e) => exchangeLine(e)));
   if (pastLimit.length) {
     out.push("", "Past your plan's limit: usage credits", "─".repeat(60), ...pastLimit);
   }
@@ -2897,7 +2898,7 @@ export function renderLimitsReport(r: LimitsReport): string {
   const now5h = r.windows.find((w) => w.window === "five_hour");
   const nowWeek = r.windows.find((w) => w.window === "seven_day");
   if (nowWeek || now5h) out.push("", `Now: ${[nowWeek ? `weekly ${pts(nowWeek.pct)}%` : "", now5h ? `5-hour ${pts(now5h.pct)}%` : ""].filter(Boolean).join(", ")}.`);
-  if (r.exchange.length) out.push("", ...r.exchange.map(exchangeLine));
+  if (r.exchange.length) out.push("", ...r.exchange.map((e) => exchangeLine(e, true)));
   out.push("", "No prompts, file paths, session or account ids are included.");
   return out.join("\n");
 }

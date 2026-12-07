@@ -179,6 +179,10 @@ test("savings: the lever reads 'applied by Claude Code' with no figure in the ra
     assert.match(text, /3\. Compact earlier \(400k window\) +applied   by Claude Code/);
     assert.match(text, /Claude\s+Code's saving, not context-doctor's, so not counted here\.\s+Nothing\s+to set\./);
     assert.doesNotMatch(text, /Set it with: context-doctor compact-window/);
+    // Sessions on other models still pay (audit 2026-12-08): setting 400k reaches only those, and the line says so.
+    const rest = renderSavings(r, false, { window: 400_000, savedUsd: 30, compactionsPerWeek: 2, nowPerWeek: 1, isCurrent: false, claudeDefault: cd });
+    assert.doesNotMatch(rest, /Set it with: context-doctor compact-window/);
+    assert.match(rest, /For the other models too: context-doctor compact-window 400k \(no\s+change\s+where Claude Code already compacts there\)/);
     // Without it, as before.
     const before = renderSavings(r, false, { window: 400_000, savedUsd: 500, compactionsPerWeek: 2, nowPerWeek: 1, isCurrent: false });
     assert.match(before, /Set it with: context-doctor compact-window 400k/);

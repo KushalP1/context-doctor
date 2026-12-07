@@ -513,7 +513,9 @@ export function renderSavings(r: SavingsReport, autopilotOn = false, cw?: Compac
     lines.push(`   Claude Code's own auto-compact window${cw.isCurrent ? ", as you have it set" : ""}: automatic in every surface,`);
     lines.push(`   ${cw.compactionsPerWeek.toFixed(1)} compactions a week instead of ${cw.nowPerWeek.toFixed(1)}. Each keeps a summary, not the`);
     lines.push("   full history. Compare sizes: context-doctor compact-window");
-    if (!cw.isCurrent) lines.push(`   Set it with: context-doctor compact-window ${Math.round(cw.window / 1000)}k`);
+    // Claude Code already compacts near this window on its models: setting it reaches only the others (audit 2026-12-08).
+    if (!cw.isCurrent && cw.claudeDefault && cw.claudeDefault.window === cw.window) lines.push(...wrap(`For the other models too: context-doctor compact-window ${Math.round(cw.window / 1000)}k (no change where Claude Code already compacts there)`, 66, "   "));
+    else if (!cw.isCurrent) lines.push(`   Set it with: context-doctor compact-window ${Math.round(cw.window / 1000)}k`);
   }
   if (limitLines?.length) {
     // Only when a fit on the user's own limit readings is good enough (limits.ts).

@@ -5,6 +5,8 @@
  * number, a plan with no 5-hour window (Ultra) prints nothing, Codex's two
  * windows pair the same way, and `limits --json` carries `exchange`.
  */
+// The exchange line's dates are on this computer's clock: one zone here, so the test holds in every zone.
+process.env.TZ = "UTC";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";

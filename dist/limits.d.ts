@@ -799,7 +799,7 @@ export declare function zoneName(at?: number): string;
  * limit, its error, how many fit in a week, and whether it moved (from what
  * to what, and when). Too thin: says so, with no figure.
  */
-export declare function exchangeLine(e: Exchange): string;
+export declare function exchangeLine(e: Exchange, utc?: boolean): string;
 /** "claude-fable-5-2" as "Fable 5.2"; any other id as it is. */
 export declare function modelLabel(key: string | undefined): string;
 /**

@@ -9,6 +9,9 @@
  * says when it was last measured instead of "unchanged since".
  */
 
+// The exchange line's dates are on this computer's clock: one zone here, so the test holds in every zone.
+process.env.TZ = "UTC";
+
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { exchangeLine, exchangeOf, fitWindow, renderLimits, renderLimitsReport, resetWindowsOf, segmentsOf, slopeChanges, type LimitReading, type LimitsReport, type UsagePoint } from "../limits.js";

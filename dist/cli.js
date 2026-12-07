@@ -196,7 +196,8 @@ Measure:
                                                 forecast
   context-doctor cache-misses [--days n]        Requests that re-wrote the prompt cache while it was
                                                 still warm: priced, by model and context size, with
-                                                the cause where the transcript shows one
+                                                the cause where the transcript shows one and Claude
+                                                Code's own word on it (2.1.333+, plugin or status line)
   context-doctor accuracy                       Measure the token heuristic against the API's own
                                                 counts recorded in your transcripts (--limit n)
   context-doctor diff <before> <after>          Compare two profiles: what moved, which findings
@@ -1655,7 +1656,7 @@ async function main() {
         const graded = forecastGradesFor({ now: report.now });
         console.log(args.json
             ? JSON.stringify({ ...report, ...(credits ? { credits } : {}), ...(cacheStretches.length ? { cacheCredits: cacheStretches } : {}), ...(ahead ? { creditsAhead: ahead } : {}), ...(onCredits ? { creditsNow: onCredits } : {}), ...(graded.length ? { forecastGrades: graded } : {}) }, null, 2)
-            : renderLimits(report, [...cacheStretches.map(cacheStretchLine), ...(credits ? creditsLines(credits, report.now) : []), ...graded.map((g) => forecastGradeLine(g, report.now))], ahead ? creditsAheadLine(ahead, report.now) : undefined, onCredits ? { window: onCredits.window, line: creditsNowLine(onCredits, { capHint: true }) } : undefined, { extraUsage: extraUsageOn(readExtraUsage()) }));
+            : renderLimits(report, [...cacheStretches.map(cacheStretchLine), ...(credits ? creditsLines(credits, report.now) : []), ...graded.map((g) => forecastGradeLine(g, report.now))], ahead ? creditsAheadLine(ahead, report.now) : undefined, onCredits ? { window: onCredits.window, line: creditsNowLine(onCredits, { capHint: true }) } : undefined, { extraUsage: extraUsageOn(readExtraUsage()) || !!credits?.offNow }));
         return;
     }
     if (args.command === "spend") {

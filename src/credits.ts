@@ -94,6 +94,27 @@ export function spentSpans(readings: LimitReading[]): SpentSpan[] {
   return out.sort((a, b) => a.from - b.from);
 }
 
+/**
+ * `~/.claude.json`'s extra usage is the account now, not then: an
+ * organization can turn it off after a week on credits (the author's, Dec 8
+ * 2026: `org_level_disabled` after Dec 1-5 on credits, and every report
+ * dropped that week). With it off Claude Code stops at a used-up limit, so
+ * requests that still went through this long after a window's first 100%
+ * reading were paid from credits then. Inside it a request may only have
+ * been in flight.
+ */
+export const PAID_PROOF_MS = 10 * MIN;
+
+/**
+ * The spent windows that count as on credits: every one, unless extra usage
+ * reads off now; then only those in which requests (`times`) kept going
+ * through past PAID_PROOF_MS.
+ */
+export function paidSpans(spans: SpentSpan[], extra: ExtraUsage | undefined, times: number[] = []): SpentSpan[] {
+  if (extra?.enabled !== false) return spans;
+  return spans.filter((s) => times.some((t) => t > s.from + PAID_PROOF_MS && t <= s.to));
+}
+
 /** How a request was found to be on credits: the API's replies said so, or a window read 100% and it still went through. */
 export type CreditsHow = "headers" | "inferred";
 
@@ -124,12 +145,14 @@ export interface CreditsSummary {
   usd: number;
   fromHeaders: number;
   inferred: number;
+  /** Extra usage reads off now, yet requests went through past a 100% reading (paidSpans): it was on then. */
+  offNow?: true;
 }
 
 export interface CreditsInputs {
   readings: LimitReading[];
   overage: OverageReading[];
-  /** `~/.claude.json`'s word; `enabled: false` turns inference off. */
+  /** `~/.claude.json`'s word; `enabled: false` infers only where requests kept going through past the 100% reading (paidSpans). */
   extraUsage?: ExtraUsage;
   now: number;
 }
@@ -153,17 +176,19 @@ function headerAt(overage: OverageReading[], ts: number): OverageReading | undef
  * Sort requests (anything with a time and dollars: limits' usage points,
  * spend's items) into runs past the limit. A request counts when the
  * credits reading that speaks for it says in use, or, with no such
- * reading, when it falls in a spent window and extra usage is not off.
+ * reading, when it falls in a spent window that counts as paid (paidSpans:
+ * any, unless extra usage reads off now).
  */
 export function creditsOf(points: Array<{ ts: number; usd: number }>, inp: CreditsInputs): CreditsSummary {
   const overage = [...inp.overage].sort((a, b) => a.ts - b.ts);
   const spans = spentSpans(inp.readings);
-  const infer = inp.extraUsage?.enabled !== false;
-  const spanAt = (ts: number): SpentSpan | undefined => {
+  const paid = paidSpans(spans, inp.extraUsage, points.filter((p) => p.ts <= inp.now).map((p) => p.ts));
+  const spanIn = (list: SpentSpan[], ts: number): SpentSpan | undefined => {
     let best: SpentSpan | undefined;
-    for (const s of spans) if (ts > s.from && ts <= s.to && (!best || s.to > best.to)) best = s;
+    for (const s of list) if (ts > s.from && ts <= s.to && (!best || s.to > best.to)) best = s;
     return best;
   };
+  const spanAt = (ts: number) => spanIn(spans, ts);
   const episodes: CreditsEpisode[] = [];
   let key: string | undefined;
   for (const p of [...points].sort((a, b) => a.ts - b.ts)) {
@@ -175,8 +200,8 @@ export function creditsOf(points: Array<{ ts: number; usd: number }>, inp: Credi
       if (!h.inUse) continue;
       how = "headers";
       span = spanAt(p.ts);
-    } else if (infer) {
-      span = spanAt(p.ts);
+    } else {
+      span = spanIn(paid, p.ts);
       if (span) how = "inferred";
     }
     if (!how) continue;
@@ -206,12 +231,14 @@ export function creditsOf(points: Array<{ ts: number; usd: number }>, inp: Credi
     const span = e.window ? spans.find((s) => s.window === e.window && s.from === e.ranOutAt) : undefined;
     e.current = span ? inp.now < span.to && (span.resetsAt !== undefined || inp.now - e.last <= HEADER_STALE_MS) : Boolean(newest?.inUse && inp.now - newest.ts <= HEADER_STALE_MS && newest.ts >= e.first - HEADER_LAG_MS);
   }
+  const inferred = episodes.reduce((n, e) => n + e.inferred, 0);
   return {
     episodes,
     requests: episodes.reduce((n, e) => n + e.requests, 0),
     usd: episodes.reduce((n, e) => n + e.usd, 0),
     fromHeaders: episodes.reduce((n, e) => n + e.fromHeaders, 0),
-    inferred: episodes.reduce((n, e) => n + e.inferred, 0),
+    inferred,
+    ...(inp.extraUsage?.enabled === false && inferred > 0 ? { offNow: true as const } : {}),
   };
 }
 
@@ -236,9 +263,14 @@ export function creditsInputs(since: number, opts: CreditsOptions = {}): Credits
   return { readings, overage, ...(extraUsage ? { extraUsage } : {}), now };
 }
 
-/** Nothing in the ledger could put a request past the limit: no spent window, no reply that said credits were in use. */
+/**
+ * Nothing in the ledger could put a request past the limit: no spent window,
+ * no reply that said credits were in use. Extra usage reading off now does
+ * not settle it: whether requests went through past the 100% reading does
+ * (paidSpans).
+ */
 export function nothingPast(inp: CreditsInputs): boolean {
-  return !inp.overage.some((o) => o.inUse) && (inp.extraUsage?.enabled === false || !spentSpans(inp.readings).length);
+  return !inp.overage.some((o) => o.inUse) && !spentSpans(inp.readings).length;
 }
 
 /**
@@ -578,10 +610,14 @@ export interface CreditHours {
   at: (ts: number) => boolean;
 }
 
-/** Pure: CreditHours from the ledger's inputs, for [since, inp.now]. Undefined when no moment in it was on credits. */
-export function creditHoursOf(inp: CreditsInputs, since: number): CreditHours | undefined {
+/**
+ * Pure: CreditHours from the ledger's inputs, for [since, inp.now]. Undefined
+ * when no moment in it was on credits. `times`: this machine's requests, which
+ * say whether a spent window was paid when extra usage reads off now (paidSpans).
+ */
+export function creditHoursOf(inp: CreditsInputs, since: number, times?: number[]): CreditHours | undefined {
   const overage = [...inp.overage].sort((a, b) => a.ts - b.ts);
-  const spent = inp.extraUsage?.enabled === false ? [] : spentSpans(inp.readings);
+  const spent = paidSpans(spentSpans(inp.readings), inp.extraUsage, times);
   const at = (ts: number): boolean => {
     const h = headerAt(overage, ts);
     if (h) return h.inUse === true;
@@ -608,7 +644,10 @@ export function creditHours(since: number, opts: CreditsOptions = {}): CreditHou
     const now = opts.now ?? Date.now();
     const inp = creditsInputs(since, { ...opts, now });
     if (nothingPast(inp)) return undefined;
-    return creditHoursOf(inp, since);
+    // Extra usage reads off now: the requests in the spent windows say whether it was on then (read only in that case).
+    const spans = inp.extraUsage?.enabled === false ? spentSpans(inp.readings) : [];
+    const times = spans.length ? claudeUsage(Math.min(...spans.map((s) => s.from)), now, opts.claudePaths).map((p) => p.ts) : undefined;
+    return creditHoursOf(inp, since, times);
   } catch {
     return undefined;
   }
@@ -1109,6 +1148,7 @@ export function creditsLines(r: CreditsSummary, now: number): string[] {
   if (!r.requests) return [];
   const out = r.episodes.map((e) => episodeLine(e, now));
   if (r.inferred) out.push("Inferred: Claude Code's readings stop at 100% and say nothing about credits; a request that still went through past it was most likely paid from them (the proxy, `context-doctor autopilot on`, reads the API's own word).");
+  if (r.offNow) out.push("Extra usage reads off now; with it off Claude Code stops at a used-up limit, so the requests that still went through say it was on then.");
   out.push("Whether usage credits bill at exactly API list prices is not confirmed: the dollars are an estimate; your Claude account's usage page has the bill.");
   return out;
 }

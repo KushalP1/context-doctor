@@ -104,11 +104,13 @@ test("after the reset the period's first forecast is graded against the dollars 
   const g = gradeForecast(first, spent);
   assert.equal(g.usd, 1510);
   assert.equal(g.requests, 10);
-  assert.equal(forecastGradeLine(g, RESET + HOUR), "Forecast on Oct 14: $519-$1,085 on usage credits for the 3 days to the weekly reset; it came to $1,510 (at list, an estimate), above the range (1.4x its top).");
+  // The forecast's day on this computer's clock (Oct 14 in UTC, Oct 15 east of UTC+9): the test holds in every zone.
+  const day = new Date(NOW).toLocaleDateString("en-US", { month: "short", day: "numeric" });
+  assert.equal(forecastGradeLine(g, RESET + HOUR), `Forecast on ${day}: $519-$1,085 on usage credits for the 3 days to the weekly reset; it came to $1,510 (at list, an estimate), above the range (1.4x its top).`);
   assert.match(forecastGradeLine({ ...g, usd: 800 }, RESET + HOUR), /it came to \$800 \(at list, an estimate\), within the range\.$/);
   assert.match(forecastGradeLine({ ...g, usd: 300 }, RESET + HOUR), /, below the range\.$/);
   // A lull's single figure.
-  assert.match(forecastGradeLine({ forecast: { ...first, low: 1085, lull: true }, usd: 1100, requests: 9 }, RESET + HOUR), /^Forecast on Oct 14: about \$1,085 on usage credits .*it came to \$1,100 \(at list, an estimate\), close to it\.$/);
+  assert.match(forecastGradeLine({ forecast: { ...first, low: 1085, lull: true }, usd: 1100, requests: 9 }, RESET + HOUR), new RegExp(`^Forecast on ${day}: about \\$1,085 on usage credits .*it came to \\$1,100 \\(at list, an estimate\\), close to it\\.$`));
   // The 5-hour window's, graded only within 5 hours of its reset.
   const five: ForecastRecord = { at: NOW, window: "five_hour", resetsAt: NOW + 2 * HOUR, hours: 2, low: 4, high: 6 };
   assert.deepEqual(forecastsDue([five], NOW + 3 * HOUR), [five]);

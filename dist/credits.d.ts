@@ -47,6 +47,22 @@ export interface SpentSpan {
  * falls, so once a window reads 100% it is spent until it resets.
  */
 export declare function spentSpans(readings: LimitReading[]): SpentSpan[];
+/**
+ * `~/.claude.json`'s extra usage is the account now, not then: an
+ * organization can turn it off after a week on credits (the author's, Dec 8
+ * 2026: `org_level_disabled` after Dec 1-5 on credits, and every report
+ * dropped that week). With it off Claude Code stops at a used-up limit, so
+ * requests that still went through this long after a window's first 100%
+ * reading were paid from credits then. Inside it a request may only have
+ * been in flight.
+ */
+export declare const PAID_PROOF_MS: number;
+/**
+ * The spent windows that count as on credits: every one, unless extra usage
+ * reads off now; then only those in which requests (`times`) kept going
+ * through past PAID_PROOF_MS.
+ */
+export declare function paidSpans(spans: SpentSpan[], extra: ExtraUsage | undefined, times?: number[]): SpentSpan[];
 /** How a request was found to be on credits: the API's replies said so, or a window read 100% and it still went through. */
 export type CreditsHow = "headers" | "inferred";
 /** One run of requests past the limit: one window's period, or one stretch the API's replies alone mark. */
@@ -75,11 +91,13 @@ export interface CreditsSummary {
     usd: number;
     fromHeaders: number;
     inferred: number;
+    /** Extra usage reads off now, yet requests went through past a 100% reading (paidSpans): it was on then. */
+    offNow?: true;
 }
 export interface CreditsInputs {
     readings: LimitReading[];
     overage: OverageReading[];
-    /** `~/.claude.json`'s word; `enabled: false` turns inference off. */
+    /** `~/.claude.json`'s word; `enabled: false` infers only where requests kept going through past the 100% reading (paidSpans). */
     extraUsage?: ExtraUsage;
     now: number;
 }
@@ -87,7 +105,8 @@ export interface CreditsInputs {
  * Sort requests (anything with a time and dollars: limits' usage points,
  * spend's items) into runs past the limit. A request counts when the
  * credits reading that speaks for it says in use, or, with no such
- * reading, when it falls in a spent window and extra usage is not off.
+ * reading, when it falls in a spent window that counts as paid (paidSpans:
+ * any, unless extra usage reads off now).
  */
 export declare function creditsOf(points: Array<{
     ts: number;
@@ -104,7 +123,12 @@ export interface CreditsOptions {
 }
 /** The ledger's readings for a period starting at `since`, a week earlier too (a weekly window spent before it still counts in it). */
 export declare function creditsInputs(since: number, opts?: CreditsOptions): CreditsInputs;
-/** Nothing in the ledger could put a request past the limit: no spent window, no reply that said credits were in use. */
+/**
+ * Nothing in the ledger could put a request past the limit: no spent window,
+ * no reply that said credits were in use. Extra usage reading off now does
+ * not settle it: whether requests went through past the 100% reading does
+ * (paidSpans).
+ */
 export declare function nothingPast(inp: CreditsInputs): boolean;
 /**
  * The last `days` days of Claude Code past the plan's limit, for `limits`:
@@ -244,8 +268,12 @@ export interface CreditHours {
     /** Whether a request at `ts` was on credits. */
     at: (ts: number) => boolean;
 }
-/** Pure: CreditHours from the ledger's inputs, for [since, inp.now]. Undefined when no moment in it was on credits. */
-export declare function creditHoursOf(inp: CreditsInputs, since: number): CreditHours | undefined;
+/**
+ * Pure: CreditHours from the ledger's inputs, for [since, inp.now]. Undefined
+ * when no moment in it was on credits. `times`: this machine's requests, which
+ * say whether a spent window was paid when extra usage reads off now (paidSpans).
+ */
+export declare function creditHoursOf(inp: CreditsInputs, since: number, times?: number[]): CreditHours | undefined;
 /** CreditHours from this machine's ledger for the `days` before now (or [since, now]). Never throws. */
 export declare function creditHours(since: number, opts?: CreditsOptions): CreditHours | undefined;
 /** "Dec 1 11:15 to Dec 5 00:30": the first and last moment on credits, local time. */

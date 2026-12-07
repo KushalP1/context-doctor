@@ -26,7 +26,7 @@ import { clipMiddle, foldProjects, renderSpend, summarizeSpend, type SpendItem }
 import { renderSavings, type SavingsReport } from "../savings.js";
 import { appConnectorNames, appToolsCheckText, type ToolsLine } from "../apptools.js";
 import { appToolsCheck } from "../doctor.js";
-import { renderLimits, renderLimitsReport, silentLine, zoneName, type LimitsReport } from "../limits.js";
+import { exchangeLine, renderLimits, renderLimitsReport, silentLine, zoneName, type Exchange, type LimitsReport } from "../limits.js";
 import { autoCompactsAt, detectColdResume } from "../coldresume.js";
 import { sandboxEnv } from "./sandbox.js";
 
@@ -211,6 +211,18 @@ test("(d) limits: one clock on screen, local and said once; the pasted --report 
   const report = renderLimitsReport(r);
   assert.match(report, /around 2026-11-30 10:55 UTC: 1% went/);
   assert.match(report, /No weekly reading after Nov 27 07:38 UTC \(73%\)/);
+});
+
+test("(d) the 5-hour exchange keeps the report's clock: local on screen, UTC in the pasted --report (audit 2026-12-08)", () => {
+  // Measured last at 00:30 IST on Dec 8, which is still Dec 7 in UTC; first from Nov 17 01:30 IST (Nov 16 UTC).
+  const e = {
+    app: "claude", label: "Claude", short: "five_hour", long: "seven_day", windows: 40, fivePct: 2000, weekPct: 320, pct: 16, err: 0.3,
+    since: Date.parse("2026-11-16T20:00:00Z"), lastMeasured: Date.parse("2026-12-07T19:00:00Z"), compared: 3, weeks: [], moves: [],
+  };
+  const weekly = { window: "seven_day", label: "Claude weekly", app: "claude", pct: 40, at: NOW - 60_000, resetsAt: NOW + 3 * 86_400_000, resetSince: false, readings: 20 };
+  const r = { days: 30, now: NOW, claudeLog: "x", claudeReadings: 20, codexReadings: 0, windows: [weekly], fits: [], exchange: [e], resets: [], changes: [], claudeWindows: ["seven_day", "five_hour"], claudeSources: { mod: 20 } } as unknown as LimitsReport;
+  assert.match(exchangeLine(e as Exchange), /about 6 a week; last measured Dec 8 \(no move from Nov 17 to then\)\.$/);
+  assert.match(renderLimitsReport(r), /about 6 a week; last measured Dec 7 \(no move from Nov 16 to then\)\./);
 });
 
 // ---------------------------------------------------------------------------

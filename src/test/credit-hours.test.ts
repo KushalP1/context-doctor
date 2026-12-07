@@ -105,6 +105,10 @@ test("off the ledger's word nothing changes: extra usage off, or no window at 10
   const now = Date.now();
   const full = now - 2 * DAY;
   assert.equal(creditHoursOf({ ...ledger(full, now), extraUsage: { enabled: false } }, now - 30 * DAY), undefined);
+  // Off now, but requests kept going through hours after the 100% reading: it was on then (audit 2026-12-08).
+  const offNow = creditHoursOf({ ...ledger(full, now), extraUsage: { enabled: false } }, now - 30 * DAY, [full + 3 * MIN, full + 3 * HOUR]);
+  assert.deepEqual(offNow?.spans, [{ from: full, to: full + 2 * DAY }]);
+  assert.equal(creditHoursOf({ ...ledger(full, now), extraUsage: { enabled: false } }, now - 30 * DAY, [full + 3 * MIN]), undefined, "a request in flight at the 100% reading proves nothing");
   const under = ledger(full, now);
   under.readings = under.readings.map((x) => ({ ...x, pct: Math.min(x.pct, 90) }));
   assert.equal(creditHoursOf(under, now - 30 * DAY), undefined);

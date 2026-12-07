@@ -16,7 +16,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import { overageFromHeaders, readClaudeReadings, readOverageReadings, recordLimits, recordOverage, type LimitReading, type OverageReading } from "../limits.js";
-import { creditsLines, creditsOf, creditsReport, episodeLine, extraUsageText, spentSpans, type CreditsEpisode } from "../credits.js";
+import { creditsLines, creditsOf, creditsReport, episodeLine, extraUsageText, nothingPast, spentSpans, type CreditsEpisode } from "../credits.js";
 import { readExtraUsage } from "../claudedir.js";
 import { extraUsageCheck } from "../doctor.js";
 import { creditsSplitLines, spendReport } from "../spend.js";
@@ -151,9 +151,21 @@ test("a window that read 100% is spent until it resets; requests that still went
   assert.equal(all.requests, 4);
   assert.equal(all.usd, 3 + 4 + 5 + 6);
   assert.equal(all.episodes[0].current, false);
-  // Extra usage off: nothing inferred. Not known (an API key's file): inferred.
-  assert.equal(creditsOf(points, { ...on, extraUsage: { enabled: false } }).requests, 0);
+  // Not known (an API key's file): inferred.
   assert.equal(creditsOf(points, { readings, overage: [], now: T0 + 3 * DAY }).requests, 4);
+  // Extra usage reads off now (audit 2026-12-08: an organization turned it off after a week on credits). With it
+  // off Claude Code stops at the limit, so requests that kept going through past the 100% reading say it was on
+  // then: the window still counts, and the summary says the flag reads off now.
+  const offNow = creditsOf(points, { ...on, extraUsage: { enabled: false }, now: T0 + 3 * DAY });
+  assert.equal(offNow.requests, 4, "30 minutes and more after the 100% reading: credits paid them");
+  assert.equal(offNow.offNow, true);
+  assert.match(creditsLines(offNow, T0 + 3 * DAY).join("\n"), /Extra usage reads off now; with it off Claude Code stops at a used-up limit, so the requests that still went through say it was on then\./);
+  assert.equal(creditsOf(points, { ...on, now: T0 + 3 * DAY }).offNow, undefined, "on: nothing said about it");
+  assert.equal(nothingPast({ ...on, extraUsage: { enabled: false } }), false, "off now: the transcripts are read to see whether requests went through");
+  // Off, and only requests within minutes of the 100% reading (already in flight): nothing inferred.
+  const inFlight = [{ ts: T0 + 2 * HOUR + 2 * MIN, usd: 1 }, { ts: T0 + 2 * HOUR + 9 * MIN, usd: 1 }];
+  assert.equal(creditsOf(inFlight, { ...on, extraUsage: { enabled: false }, now: T0 + 3 * DAY }).requests, 0);
+  assert.equal(creditsOf(inFlight, { ...on, now: T0 + 3 * DAY }).requests, 2, "with it on, those count as before");
 });
 
 test("the API's own word comes first: in use counts with no 100% reading, not in use vetoes an inference", () => {
@@ -219,7 +231,7 @@ function writeTranscript(home: string, times: number[], output = 10_000): void {
   utimesSync(file, last, last);
 }
 
-test("limits and spend end to end: a weekly limit at 100%, the requests after it priced, and nothing at a 36% peak or with extra usage off", () => {
+test("limits and spend end to end: a weekly limit at 100%, the requests after it priced, nothing at a 36% peak, and said so when extra usage reads off now", () => {
   const now = Date.now();
   const start = Math.floor((now - 2 * DAY) / MIN) * MIN;
   const reset = start + 3 * DAY;
@@ -264,8 +276,20 @@ test("limits and spend end to end: a weekly limit at 100%, the requests after it
   const d = spawnSync(process.execPath, [cliPath, "doctor"], { env, encoding: "utf8" });
   assert.match(d.stdout, /Extra usage.*on: when a plan limit runs out, Claude Code keeps working/);
 
+  // Extra usage reads off now (an organization turned it off since): the requests that kept going through
+  // hours past the 100% reading were on credits then, and limits says the flag reads off (audit 2026-12-08).
+  const off = mk(100, false);
+  const offEnv = { ...sandboxEnv(off), CONTEXT_DOCTOR_CACHE_DIR: join(off, "cache") };
+  const lo = spawnSync(process.execPath, [cliPath, "limits"], { env: offEnv, encoding: "utf8" });
+  assert.equal(lo.status, 0, lo.stderr);
+  assert.match(lo.stdout, /4 requests after that still went through, so most likely on usage credits \(inferred\), about \$0\.82/);
+  assert.match(lo.stdout, /Extra usage reads off now; with it off Claude Code stops at a used-up limit, so the requests that still went through say it was on then\./);
+  assert.doesNotMatch(lo.stdout, /Extra usage is on/, "nothing ahead: the flag is off now");
+  const so = spawnSync(process.execPath, [cliPath, "spend"], { env: offEnv, encoding: "utf8" });
+  assert.match(so.stdout, /Past your plan's limit since .+: \$0\.82 of Claude Code's \$2\.04,/);
+
   // The author's case: a peak of 36%: nothing in limits or spend.
-  for (const [peak, flag] of [[36, true], [100, false]] as const) {
+  for (const [peak, flag] of [[36, true]] as const) {
     const h = mk(peak, flag);
     const e = { ...sandboxEnv(h), CONTEXT_DOCTOR_CACHE_DIR: join(h, "cache") };
     const l = spawnSync(process.execPath, [cliPath, "limits"], { env: e, encoding: "utf8" });
