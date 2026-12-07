@@ -142,13 +142,13 @@ Start here:
                                                 front, the Desktop app's own tools, unused servers,
                                                 long Bash output to a file, the subagents' model,
                                                 Codex's auto-compact limit, subagent progress
-                                                summaries): each applied only on a yes (the
-                                                subagents' model and the two MCP deferrals only by
-                                                name, never by "all"), \`fix undo\` reverts them,
-                                                later runs show what each saved since. A bare
-                                                \`context-doctor\` in a terminal shows the same plan
-                                                on one screen and asks once about the fixes with
-                                                no quality cost
+                                                summaries, prompt suggestions): each applied only
+                                                on a yes (the subagents' model and the two MCP
+                                                deferrals only by name, never by "all"), \`fix undo\`
+                                                reverts them, later runs show what each saved
+                                                since. A bare \`context-doctor\` in a terminal shows
+                                                the same plan on one screen and asks once about the
+                                                fixes with no quality cost
   context-doctor doctor                         Self-check the installation (configs, hook, skill,
                                                 MCP handshake) with one pasteable diagnosis
   context-doctor uninstall                      Undo install
