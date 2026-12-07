@@ -1656,7 +1656,7 @@ async function main() {
         const graded = forecastGradesFor({ now: report.now });
         console.log(args.json
             ? JSON.stringify({ ...report, ...(credits ? { credits } : {}), ...(cacheStretches.length ? { cacheCredits: cacheStretches } : {}), ...(ahead ? { creditsAhead: ahead } : {}), ...(onCredits ? { creditsNow: onCredits } : {}), ...(graded.length ? { forecastGrades: graded } : {}) }, null, 2)
-            : renderLimits(report, [...cacheStretches.map(cacheStretchLine), ...(credits ? creditsLines(credits, report.now) : []), ...graded.map((g) => forecastGradeLine(g, report.now))], ahead ? creditsAheadLine(ahead, report.now) : undefined, onCredits ? { window: onCredits.window, line: creditsNowLine(onCredits, { capHint: true }) } : undefined, { extraUsage: extraUsageOn(readExtraUsage()) || !!credits?.offNow }));
+            : renderLimits(report, [...cacheStretches.map(cacheStretchLine), ...(credits ? creditsLines(credits, report.now) : []), ...graded.map((g) => forecastGradeLine(g, report.now))], ahead ? creditsAheadLine(ahead, report.now) : undefined, onCredits ? { window: onCredits.window, line: creditsNowLine(onCredits, { capHint: true }) } : undefined, { extraUsage: extraUsageOn(readExtraUsage()) }));
         return;
     }
     if (args.command === "spend") {

@@ -679,7 +679,7 @@ export interface SpendReport {
    * `inferred` from a window at 100%), `claudeUsd` all of Claude Code's,
    * `since` when the first such limit ran out. Inside `usd`; absent when none.
    */
-  credits?: { usd: number; requests: number; claudeUsd: number; fromHeaders: number; inferred: number; since: number };
+  credits?: { usd: number; requests: number; claudeUsd: number; fromHeaders: number; inferred: number; since: number; offNow?: true };
   /**
    * Stretches in which Claude Code cut one model's cache to 5 minutes while
    * another kept 1 hour: that model's own limit ran out and usage credits
@@ -931,7 +931,7 @@ export function spendReport(days = 30, opts: SpendOptions = {}): SpendReport {
   if (!nothingPast(inp)) {
     const claude = items.filter((it) => it.tool === "claude" && it.ts >= since && it.ts <= until);
     const c = creditsOf(claude, inp);
-    if (c.requests) report.credits = { usd: c.usd, requests: c.requests, claudeUsd: claude.reduce((n, it) => n + it.usd, 0), fromHeaders: c.fromHeaders, inferred: c.inferred, since: c.episodes[0].ranOutAt };
+    if (c.requests) report.credits = { usd: c.usd, requests: c.requests, claudeUsd: claude.reduce((n, it) => n + it.usd, 0), fromHeaders: c.fromHeaders, inferred: c.inferred, since: c.episodes[0].ranOutAt, ...(c.offNow ? { offNow: true as const } : {}) };
   }
   // A model whose cache Claude Code cut to 5 minutes while another kept 1 hour: past its own limit (J1).
   const stretches = cacheCredits(since, { now: until, inputs: inp, ...(opts.claudePaths ? { claudePaths: opts.claudePaths } : {}), ...(opts.home ? { home: opts.home } : {}), ...(opts.extraUsage !== undefined ? { extraUsage: opts.extraUsage } : {}) });
@@ -1070,12 +1070,16 @@ const creditsText = (n: number) => (n >= 100 ? Math.round(n).toLocaleString("en-
  */
 export function creditsSplitLines(c: NonNullable<SpendReport["credits"]>, now: number): string[] {
   const n = `${c.requests.toLocaleString("en-US")} ${c.requests === 1 ? "request" : "requests"}`;
-  const how = !c.inferred ? "paid from usage credits" : !c.fromHeaders ? "likely paid from usage credits (inferred from 100% readings)" : `paid from usage credits (${c.inferred.toLocaleString("en-US")} inferred from 100% readings)`;
+  const how = !c.inferred ? "paid from usage credits"
+    // Extra usage reads off now (credits.ts paidSpans): an inference, Fable left out.
+    : c.offNow && !c.fromHeaders ? "probably on usage credits (inferred)"
+    : !c.fromHeaders ? "likely paid from usage credits (inferred from 100% readings)" : `paid from usage credits (${c.inferred.toLocaleString("en-US")} inferred from 100% readings)`;
   return [
     "",
     `Past your plan's limit since ${whenText(c.since, now).replace(/^(at|on) /, "")}: ${usd(c.usd)} of Claude Code's ${usd(c.claudeUsd)},`,
     `  ${n}, ${how},`,
     `  ${orgRates() ? "at your rates above (an estimate)" : AT_LIST_PRICES}. The other ${usd(Math.max(0, c.claudeUsd - c.usd))} was inside the plan.`,
+    ...(c.offNow ? ["  Extra usage reads off now, so this is an inference; Fable is left out (its", "  own weekly allowance may have paid)."] : []),
     "  `context-doctor limits` says when each limit ran out.",
   ];
 }

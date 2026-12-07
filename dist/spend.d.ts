@@ -336,6 +336,7 @@ export interface SpendReport {
         fromHeaders: number;
         inferred: number;
         since: number;
+        offNow?: true;
     };
     /**
      * Stretches in which Claude Code cut one model's cache to 5 minutes while

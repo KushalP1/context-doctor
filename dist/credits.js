@@ -88,19 +88,38 @@ export function spentSpans(readings) {
  * 2026: `org_level_disabled` after Dec 1-5 on credits, and every report
  * dropped that week). With it off Claude Code stops at a used-up limit, so
  * requests that still went through this long after a window's first 100%
- * reading were paid from credits then. Inside it a request may only have
+ * reading probably went on credits then. Inside it a request may only have
  * been in flight.
  */
 export const PAID_PROOF_MS = 10 * MIN;
+/** And at least this many of them, on models the plan's meter stops (not a handful: the last ones before the block, retries). */
+export const PAID_PROOF_MIN = 20;
+/**
+ * Models with a weekly allowance of their own (Claude Code's
+ * `seven_day_overage_included`, the "Fable limit": FABLE_WINDOW in
+ * limits.ts). Past the plan's 100% they may run on that allowance, not on
+ * credits: on the author's Dec 6, 1,675 Fable 5.2 requests went through two
+ * 5-hour windows at 100%, beside 75 Opus 5.5 ones. With extra usage reading
+ * off now they prove nothing and are not counted.
+ */
+export const OWN_LIMIT_MODEL = /^claude-fable-/i;
+export const ownLimitModel = (model) => !!model && OWN_LIMIT_MODEL.test(model);
 /**
  * The spent windows that count as on credits: every one, unless extra usage
- * reads off now; then only those in which requests (`times`) kept going
- * through past PAID_PROOF_MS.
+ * reads off now; then only those in which at least PAID_PROOF_MIN requests on
+ * models the meter stops (not ownLimitModel) kept going through past
+ * PAID_PROOF_MS.
  */
-export function paidSpans(spans, extra, times = []) {
+export function paidSpans(spans, extra, points = []) {
     if (extra?.enabled !== false)
         return spans;
-    return spans.filter((s) => times.some((t) => t > s.from + PAID_PROOF_MS && t <= s.to));
+    return spans.filter((s) => {
+        let n = 0;
+        for (const p of points)
+            if (p.ts > s.from + PAID_PROOF_MS && p.ts <= s.to && !ownLimitModel(p.model) && ++n >= PAID_PROOF_MIN)
+                return true;
+        return false;
+    });
 }
 /** The newest credits reading with an in-use word at or just after `ts`, if it still speaks for `ts`. */
 function headerAt(overage, ts) {
@@ -133,7 +152,8 @@ function headerAt(overage, ts) {
 export function creditsOf(points, inp) {
     const overage = [...inp.overage].sort((a, b) => a.ts - b.ts);
     const spans = spentSpans(inp.readings);
-    const paid = paidSpans(spans, inp.extraUsage, points.filter((p) => p.ts <= inp.now).map((p) => p.ts));
+    const offNow = inp.extraUsage?.enabled === false;
+    const paid = paidSpans(spans, inp.extraUsage, points.filter((p) => p.ts <= inp.now));
     const spanIn = (list, ts) => {
         let best;
         for (const s of list)
@@ -156,7 +176,7 @@ export function creditsOf(points, inp) {
             how = "headers";
             span = spanAt(p.ts);
         }
-        else {
+        else if (!(offNow && ownLimitModel(p.model))) {
             span = spanIn(paid, p.ts);
             if (span)
                 how = "inferred";
@@ -173,6 +193,7 @@ export function creditsOf(points, inp) {
                 ranOutAt: span ? span.from : firstInUse,
                 ...(span?.resetsAt !== undefined ? { resetsAt: span.resetsAt } : {}),
                 current: false, first: p.ts, last: p.ts, requests: 0, usd: 0, fromHeaders: 0, inferred: 0,
+                ...(offNow && span ? { offNow: true } : {}),
             };
             episodes.push(e);
             key = k;
@@ -198,7 +219,7 @@ export function creditsOf(points, inp) {
         usd: episodes.reduce((n, e) => n + e.usd, 0),
         fromHeaders: episodes.reduce((n, e) => n + e.fromHeaders, 0),
         inferred,
-        ...(inp.extraUsage?.enabled === false && inferred > 0 ? { offNow: true } : {}),
+        ...(offNow && inferred > 0 ? { offNow: true } : {}),
     };
 }
 /** The ledger's readings for a period starting at `since`, a week earlier too (a weekly window spent before it still counts in it). */
@@ -523,12 +544,12 @@ export function cacheStretchLine(s) {
 }
 /**
  * Pure: CreditHours from the ledger's inputs, for [since, inp.now]. Undefined
- * when no moment in it was on credits. `times`: this machine's requests, which
+ * when no moment in it was on credits. `points`: this machine's requests, which
  * say whether a spent window was paid when extra usage reads off now (paidSpans).
  */
-export function creditHoursOf(inp, since, times) {
+export function creditHoursOf(inp, since, points) {
     const overage = [...inp.overage].sort((a, b) => a.ts - b.ts);
-    const spent = paidSpans(spentSpans(inp.readings), inp.extraUsage, times);
+    const spent = paidSpans(spentSpans(inp.readings), inp.extraUsage, points);
     const at = (ts) => {
         const h = headerAt(overage, ts);
         if (h)
@@ -561,8 +582,8 @@ export function creditHours(since, opts = {}) {
             return undefined;
         // Extra usage reads off now: the requests in the spent windows say whether it was on then (read only in that case).
         const spans = inp.extraUsage?.enabled === false ? spentSpans(inp.readings) : [];
-        const times = spans.length ? claudeUsage(Math.min(...spans.map((s) => s.from)), now, opts.claudePaths).map((p) => p.ts) : undefined;
-        return creditHoursOf(inp, since, times);
+        const points = spans.length ? claudeUsage(Math.min(...spans.map((s) => s.from)), now, opts.claudePaths) : undefined;
+        return creditHoursOf(inp, since, points);
     }
     catch {
         return undefined;
@@ -935,9 +956,11 @@ export function episodeLine(e, now) {
     const after = e.window ? " after that" : "";
     const paid = !e.inferred
         ? `${n}${after} ${e.requests === 1 ? "was" : "were"} paid from usage credits`
-        : !e.fromHeaders
-            ? `${n}${after} still went through, so most likely on usage credits (inferred)`
-            : `${n}${after} ${e.requests === 1 ? "was" : "were"} paid from usage credits (${e.fromHeaders.toLocaleString("en-US")} as the API's replies said, ${e.inferred.toLocaleString("en-US")} inferred)`;
+        : e.offNow && !e.fromHeaders
+            ? `${n}${after} (Fable left out: it has a limit of its own) still went through, so probably on usage credits (inferred; extra usage reads off now)`
+            : !e.fromHeaders
+                ? `${n}${after} still went through, so most likely on usage credits (inferred)`
+                : `${n}${after} ${e.requests === 1 ? "was" : "were"} paid from usage credits (${e.fromHeaders.toLocaleString("en-US")} as the API's replies said, ${e.inferred.toLocaleString("en-US")} inferred)`;
     const still = e.current ? (e.resetsAt !== undefined ? ` Still past it; it resets ${whenText(e.resetsAt, now)}.` : " Still past it.") : "";
     return `${head}; ${paid}, about ${dollars(e.usd)} ${AT_LIST_PRICES}.${still}`;
 }
@@ -949,7 +972,7 @@ export function creditsLines(r, now) {
     if (r.inferred)
         out.push("Inferred: Claude Code's readings stop at 100% and say nothing about credits; a request that still went through past it was most likely paid from them (the proxy, `context-doctor autopilot on`, reads the API's own word).");
     if (r.offNow)
-        out.push("Extra usage reads off now; with it off Claude Code stops at a used-up limit, so the requests that still went through say it was on then.");
+        out.push("Extra usage reads off now. With it off Claude Code stops at a used-up limit, so requests that kept going through past it probably went on usage credits while it was still on; Fable's are left out, as it has a weekly allowance of its own they may have run on.");
     out.push("Whether usage credits bill at exactly API list prices is not confirmed: the dollars are an estimate; your Claude account's usage page has the bill.");
     return out;
 }

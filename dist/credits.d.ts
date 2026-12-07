@@ -53,16 +53,32 @@ export declare function spentSpans(readings: LimitReading[]): SpentSpan[];
  * 2026: `org_level_disabled` after Dec 1-5 on credits, and every report
  * dropped that week). With it off Claude Code stops at a used-up limit, so
  * requests that still went through this long after a window's first 100%
- * reading were paid from credits then. Inside it a request may only have
+ * reading probably went on credits then. Inside it a request may only have
  * been in flight.
  */
 export declare const PAID_PROOF_MS: number;
+/** And at least this many of them, on models the plan's meter stops (not a handful: the last ones before the block, retries). */
+export declare const PAID_PROOF_MIN = 20;
+/**
+ * Models with a weekly allowance of their own (Claude Code's
+ * `seven_day_overage_included`, the "Fable limit": FABLE_WINDOW in
+ * limits.ts). Past the plan's 100% they may run on that allowance, not on
+ * credits: on the author's Dec 6, 1,675 Fable 5.2 requests went through two
+ * 5-hour windows at 100%, beside 75 Opus 5.5 ones. With extra usage reading
+ * off now they prove nothing and are not counted.
+ */
+export declare const OWN_LIMIT_MODEL: RegExp;
+export declare const ownLimitModel: (model: string | undefined) => boolean;
 /**
  * The spent windows that count as on credits: every one, unless extra usage
- * reads off now; then only those in which requests (`times`) kept going
- * through past PAID_PROOF_MS.
+ * reads off now; then only those in which at least PAID_PROOF_MIN requests on
+ * models the meter stops (not ownLimitModel) kept going through past
+ * PAID_PROOF_MS.
  */
-export declare function paidSpans(spans: SpentSpan[], extra: ExtraUsage | undefined, times?: number[]): SpentSpan[];
+export declare function paidSpans(spans: SpentSpan[], extra: ExtraUsage | undefined, points?: Array<{
+    ts: number;
+    model?: string;
+}>): SpentSpan[];
 /** How a request was found to be on credits: the API's replies said so, or a window read 100% and it still went through. */
 export type CreditsHow = "headers" | "inferred";
 /** One run of requests past the limit: one window's period, or one stretch the API's replies alone mark. */
@@ -84,6 +100,8 @@ export interface CreditsEpisode {
     /** Of `requests`: marked by the API's replies, and inferred from a window at 100%. */
     fromHeaders: number;
     inferred: number;
+    /** Inferred while extra usage reads off now (paidSpans): models with a limit of their own left out, said as probable. */
+    offNow?: true;
 }
 export interface CreditsSummary {
     episodes: CreditsEpisode[];
@@ -91,7 +109,7 @@ export interface CreditsSummary {
     usd: number;
     fromHeaders: number;
     inferred: number;
-    /** Extra usage reads off now, yet requests went through past a 100% reading (paidSpans): it was on then. */
+    /** Extra usage reads off now, yet requests kept going through past a 100% reading (paidSpans): probably on then. */
     offNow?: true;
 }
 export interface CreditsInputs {
@@ -111,6 +129,7 @@ export interface CreditsInputs {
 export declare function creditsOf(points: Array<{
     ts: number;
     usd: number;
+    model?: string;
 }>, inp: CreditsInputs): CreditsSummary;
 export interface CreditsOptions {
     now?: number;
@@ -270,10 +289,13 @@ export interface CreditHours {
 }
 /**
  * Pure: CreditHours from the ledger's inputs, for [since, inp.now]. Undefined
- * when no moment in it was on credits. `times`: this machine's requests, which
+ * when no moment in it was on credits. `points`: this machine's requests, which
  * say whether a spent window was paid when extra usage reads off now (paidSpans).
  */
-export declare function creditHoursOf(inp: CreditsInputs, since: number, times?: number[]): CreditHours | undefined;
+export declare function creditHoursOf(inp: CreditsInputs, since: number, points?: Array<{
+    ts: number;
+    model?: string;
+}>): CreditHours | undefined;
 /** CreditHours from this machine's ledger for the `days` before now (or [since, now]). Never throws. */
 export declare function creditHours(since: number, opts?: CreditsOptions): CreditHours | undefined;
 /** "Dec 1 11:15 to Dec 5 00:30": the first and last moment on credits, local time. */
